@@ -13,6 +13,21 @@ window.__ModuleLoader__.load({
     const h = React.createElement
     const { useState, useEffect, useCallback, useRef } = React
 
+    // 文件类型图标：直接引用内置 dsh-client-ui-primitives（工作区文件面板同款）。
+    // 模块表缺失时静默回退到字符标记（+ ~ - → ? ⚠），插件照常工作
+    let FileTypeIcon = null
+    let classifyFileType = null
+    try {
+      const prim = require('@deepseek-ai/dsh-client-ui-primitives')
+      FileTypeIcon = prim.FileTypeIcon || null
+      classifyFileType = prim.classifyFileType || null
+    } catch {
+      /* 基线外不可用：走字符标记回退 */
+    }
+    // 统一入口：有图标用图标（16px，与工作区文件面板一致），否则回退字符
+    const fileTypeIcon = (name, size = 14) =>
+      FileTypeIcon && classifyFileType ? h(FileTypeIcon, { kind: classifyFileType(name), size }) : null
+
     const API = '/devctl-api'
     // ANSI 转义序列（颜色/光标移动）：日志入口处 strip，渲染期零处理
     const ANSI_RE = /\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g
@@ -88,6 +103,11 @@ window.__ModuleLoader__.load({
 .devctl-file-row.is-conflict { background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 10%, transparent); }
 .devctl-file-row.is-conflict:hover { background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 16%, transparent); }
 .devctl-git-item.is-current { color: var(--dsw-alias-brand-primary); font-weight: 600; background: color-mix(in srgb, var(--dsw-alias-brand-primary) 8%, transparent); border-radius: 6px; }
+/* 分支行操作按钮：默认隐藏，悬浮/聚焦该行才出现（键盘可达性用 :focus-within） */
+.devctl-branch-actions { opacity: 0; transition: opacity .12s ease; }
+.devctl-branch-row:hover .devctl-branch-actions,
+.devctl-branch-row:focus-within .devctl-branch-actions { opacity: 1; }
+@media (hover: none) { .devctl-branch-actions { opacity: 1; } }
 `
     function ensureChipCss() {
       if (typeof document === 'undefined' || document.getElementById('devctl-chip-css')) return
@@ -165,7 +185,6 @@ window.__ModuleLoader__.load({
           'git.branch': '分支',
           'git.local': '本地分支',
           'git.remote': '远端分支',
-          'git.remoteHint': '先 fetch 后在本地创建',
           'git.dirty': '有改动',
           'git.clean': '工作区干净',
           'git.noUpstream': '未跟踪远端',
@@ -201,6 +220,7 @@ window.__ModuleLoader__.load({
           'git.noRemote': '无远端',
           'git.noRemoteTip': '远端当前没有同名分支：可能从未推送，也可能已在远端删除',
           'git.merge': '合并',
+          'git.switch': '切换',
           'git.mergeTip': '把该分支合并进当前分支（git merge --no-edit）',
           'git.confirm.merge': '确认合并该分支？',
           'git.confirm.merge-abort': '确认放弃合并？',
@@ -227,8 +247,6 @@ window.__ModuleLoader__.load({
           'git.unstaged': '变更',
           'git.stageAll': '全部暂存',
           'git.unstageAll': '全部取消',
-          'git.stageSel': '暂存已选',
-          'git.unstageSel': '取消已选',
           'git.untrackedNew': '未跟踪新文件',
           'git.diffEmpty': '没有差异内容',
           'git.openFull': '完整文件',
@@ -305,7 +323,6 @@ window.__ModuleLoader__.load({
           'git.branch': 'Branch',
           'git.local': 'Local branches',
           'git.remote': 'Remote branches',
-          'git.remoteHint': 'fetch first, then create locally',
           'git.dirty': 'dirty',
           'git.clean': 'clean',
           'git.noUpstream': 'no upstream',
@@ -341,6 +358,7 @@ window.__ModuleLoader__.load({
           'git.noRemote': 'no remote',
           'git.noRemoteTip': 'no same-named branch on the remote now: it may never have been pushed, or was deleted there',
           'git.merge': 'merge',
+          'git.switch': 'switch',
           'git.mergeTip': 'merge this branch into the current one (git merge --no-edit)',
           'git.confirm.merge': 'Merge this branch?',
           'git.confirm.merge-abort': 'Abort the merge?',
@@ -367,8 +385,6 @@ window.__ModuleLoader__.load({
           'git.unstaged': 'Changes',
           'git.stageAll': 'Stage all',
           'git.unstageAll': 'Unstage all',
-          'git.stageSel': 'Stage selected',
-          'git.unstageSel': 'Unstage selected',
           'git.untrackedNew': 'new untracked file',
           'git.diffEmpty': 'no differences',
           'git.openFull': 'Full file',
@@ -431,8 +447,8 @@ window.__ModuleLoader__.load({
           const [gitCommitDraft, setGitCommitDraft] = useState(null)
           // 文件树目录折叠状态（Set<目录全路径>）
           const [gitCollapsedDirs, setGitCollapsedDirs] = useState(() => new Set())
-          // 变更文件多选（Set<"side|path">）：批量暂存/取消用；openGitPanel 时重置
-          const [gitSel, setGitSel] = useState(() => new Set())
+          // 远端分支默认收起（本地分支常看，远端只在需要切/建分支时展开）
+          const [gitRemoteOpen, setGitRemoteOpen] = useState(false)
           // 文件 diff 查看层：{ id, path, side, loading, unified, untracked, truncated, error }
           const [gitDiff, setGitDiff] = useState(null)
           const [excluded, setExcluded] = useState([])
@@ -1004,7 +1020,6 @@ window.__ModuleLoader__.load({
             setCon(null)
             setGitQuery('')
             setGitCommitDraft(null)
-            setGitSel(new Set())
             setGitDiff(null)
             // 变更文件清单：null = 未表态，随数据自动决定（有变更默认展开）
             setGitShowFiles(null)
@@ -1017,6 +1032,22 @@ window.__ModuleLoader__.load({
               }
               // 有本地变更 → 清单默认展开；用户手动点徽标后（非 null）以后不再自动改
               setGitShowFiles((v) => (v === null ? Boolean(d && d.status && d.status.ok && d.status.files && d.status.files.length) : v))
+              // 进入面板默认后台 fetch 一次：刷新远端引用，让 ↑↓/gone 徽标准确
+              //（不阻塞面板打开——本地事实先展示；失败静默，不打扰离线场景）
+              if (d && d.status && d.status.ok) {
+                setGitPanel((g) => (g && g.id === id ? { ...g, fetching: true } : g))
+                try {
+                  const r = await post('/git-action', { id, op: 'fetch' })
+                  const del = r && Array.isArray(r.deleted) && r.deleted.length
+                    ? `远端已删分支已清理：${r.deleted.slice(0, 3).join('、')}${r.deleted.length > 3 ? ` 等 ${r.deleted.length} 个` : ''}`
+                    : ''
+                  await refreshGitDetail(id)
+                  if (del) setGitPanel((g) => (g && g.id === id ? { ...g, info: del, fetching: false } : g))
+                  else setGitPanel((g) => (g && g.id === id ? { ...g, fetching: false } : g))
+                } catch {
+                  setGitPanel((g) => (g && g.id === id ? { ...g, fetching: false } : g))
+                }
+              }
             } catch (e) {
               setGitPanel((g) => (g && g.id === id ? { ...g, loading: false, error: e.message } : g))
             }
@@ -1135,13 +1166,6 @@ window.__ModuleLoader__.load({
                 return
               }
               setGitPanel((g) => (g ? { ...g, cmdBusy: null } : g))
-              // 清掉已处理路径的多选标记（文件已换区，旧 side 前缀的选中不再有意义）
-              setGitSel((s) => {
-                if (!s.size) return s
-                const n = new Set(s)
-                for (const k of n) if (paths.includes(k.split('|')[1])) n.delete(k)
-                return n
-              })
               // 静默刷新：只替换 data，不重挂面板（高度不突变、不闪烁）
               await refreshGitDetail(gitPanel.id)
             } catch (e) {
@@ -1221,14 +1245,25 @@ window.__ModuleLoader__.load({
             ]
             const treeRows = (node, dirPath, depth, side) => {
               const rows = []
-              for (const d of [...node.dirs.values()].sort((a, b) => a.name.localeCompare(b.name))) {
-                const key = dirPath ? `${dirPath}/${d.name}` : d.name
+              for (const [seg, d0] of [...node.dirs.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+                // 单链目录压缩（VSCode 式）：无文件且只有一个子目录时合并显示
+                //   src/pages/userCenter/（一行），而不是 src/ → pages/ → userCenter/ 三层空壳
+                let label = seg
+                let key = dirPath ? `${dirPath}/${seg}` : seg
+                let d = d0
+                while (d.files.length === 0 && d.dirs.size === 1) {
+                  const [cseg, child] = [...d.dirs.entries()][0]
+                  label += `/${cseg}`
+                  key += `/${cseg}`
+                  d = child
+                }
                 const collapsed = gitCollapsedDirs.has(key)
                 // 目录聚合：优先 +N −M 行数（numstat 汇总），无统计时退回文件数
                 const agg = countTree(d, side)
                 rows.push(h('div', {
                   key: `d-${key}`,
                   style: { display: 'flex', alignItems: 'center', gap: 4, padding: '1px 0 1px ' + (depth * 12) + 'px', fontSize: 11, cursor: 'pointer', userSelect: 'none' },
+                  title: key,
                   onClick: () => setGitCollapsedDirs((s) => {
                     const n = new Set(s)
                     if (n.has(key)) n.delete(key); else n.add(key)
@@ -1236,7 +1271,7 @@ window.__ModuleLoader__.load({
                   }),
                 },
                   h('span', { style: { width: '1em', flexShrink: 0, color: 'var(--dsw-alias-label-secondary)' } }, collapsed ? '▸' : '▾'),
-                  h('span', { style: { color: 'var(--dsw-alias-label-secondary)', fontWeight: 600 } }, `${d.name}/`),
+                  h('span', { style: { color: 'var(--dsw-alias-label-secondary)', fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, `${label}/`),
                   agg.has
                     ? h('span', { style: { fontSize: 10, flexShrink: 0 }, title: `${agg.n} 个变更文件 · 新增 ${agg.add} 行 / 删除 ${agg.del} 行` },
                         h('span', { style: { color: 'var(--dsw-alias-state-success-primary)' } }, `+${agg.add}`),
@@ -1264,36 +1299,23 @@ window.__ModuleLoader__.load({
               for (const f of node.files.slice().sort((a, b) => a.path.localeCompare(b.path))) {
                 const name = f.path.split('/').pop()
                 const color = fileColor[f.state] || 'var(--dsw-alias-label-secondary)'
-                const selKey = `${side}|${f.path}`
-                const sel = gitSel.has(selKey)
-                const toggleSel = () => setGitSel((s) => {
-                  const n = new Set(s)
-                  if (n.has(selKey)) n.delete(selKey); else n.add(selKey)
-                  return n
-                })
                 // 整行可点：点击 = 查看该文件修改前后对比（读操作，安全默认）；
-                // 暂存/取消用 +/− 按钮或复选框多选批量
+                // 暂存/取消用 +/− 按钮（单文件）或整目录/全部批量
                 rows.push(h('div', {
-                  key: `f-${selKey}-${f.state}`,
+                  key: `f-${side}-${f.path}-${f.state}`,
                   title: f.orig ? `${f.orig} -> ${f.path}` : f.path,
                   className: `devctl-file-row${f.state === 'conflict' ? ' is-conflict' : ''}`,
                   style: {
                     display: 'flex', alignItems: 'center', gap: 4,
                     padding: '2px 4px 2px ' + (depth * 12 + 6) + 'px',
                     fontSize: 11, lineHeight: '20px', whiteSpace: 'nowrap',
-                    background: sel ? 'var(--dsw-alias-bg-layer-2)' : undefined,
                     borderRadius: 4,
                   },
                   onClick: () => openGitDiff(gitPanel.id, f, side),
                 },
-                  h('input', {
-                    type: 'checkbox',
-                    style: { flexShrink: 0, margin: 0, cursor: 'pointer' },
-                    checked: sel,
-                    onClick: (e) => e.stopPropagation(),
-                    onChange: toggleSel,
-                  }),
-                  h('span', { style: { width: '1em', flexShrink: 0, color } }, fileMark[f.state] || '·'),
+                  // 文件类型图标（内置 primitives，与工作区文件面板同款）；不可用时回退状态字符
+                  h('span', { style: { width: '1.2em', flexShrink: 0, display: 'inline-flex', alignItems: 'center', color } },
+                    fileTypeIcon(name) || fileMark[f.state] || '·'),
                   h('span', { style: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', color: f.state === 'conflict' || f.state === 'deleted' ? color : 'inherit' } }, name),
                   // 行数统计（numstat，来自 git-detail 同批数据）：+N 绿 / −M 红；二进制/无数据显示 -
                   (() => {
@@ -1337,40 +1359,21 @@ window.__ModuleLoader__.load({
               return rows
             }
 
-            // 两个区：待提交（已暂存，绿色描边）/ 变更（未暂存，含未跟踪与冲突）
-            const zone = (titleKey, files, side, bulkOp, bulkLabel, selLabel) => {
-              if (!files.length) return null
-              const selPaths = [...new Set(files.filter((f) => gitSel.has(`${side}|${f.path}`)).map((f) => f.path))]
-              return h('div', {
-                key: `zone-${side}`,
-                style: { ...styles.zone, ...(side === 'staged' ? styles.zoneStaged : null) },
-              },
-                h('div', { style: styles.zoneHead },
-                  h('span', { style: { fontSize: 11, fontWeight: 600, color: 'var(--dsw-alias-label-secondary)', letterSpacing: 0.3 } }, t(titleKey)),
-                  h('span', { style: styles.groupCount }, String(files.length)),
-                  selPaths.length
-                    ? h('button', {
-                        style: { ...styles.btn, marginLeft: 'auto', fontSize: 10, padding: '1px 8px', ...(bulkOp === 'stage' ? styles.btnRun : styles.btnStop) },
-                        disabled: isBusy || Boolean(gitPanel.cmdBusy),
-                        title: bulkOp === 'stage' ? t('git.stageTip') : t('git.unstageTip'),
-                        onClick: () => stageAction(bulkOp, selPaths),
-                      }, gitPanel.cmdBusy === bulkOp ? '…' : `${selLabel} (${selPaths.length})`)
-                    : null,
-                  selPaths.length
-                    ? h('button', {
-                        style: { ...styles.btn, ...styles.btnGhost, fontSize: 10, padding: '1px 6px' },
-                        onClick: () => setGitSel(new Set()),
-                      }, '×')
-                    : null,
-                  !selPaths.length && bulkOp
-                    ? h('button', {
-                        style: { ...styles.btn, ...styles.btnGhost, marginLeft: 'auto', fontSize: 10, padding: '1px 8px' },
-                        disabled: isBusy || Boolean(gitPanel.cmdBusy),
-                        onClick: () => stageAction(bulkOp, [...new Set(files.map((f) => f.path))]),
-                      }, gitPanel.cmdBusy === bulkOp ? '…' : bulkLabel)
-                    : null),
-                h('div', { style: styles.zoneBody }, treeRows(buildTree(files), '', 0, side)))
-            }
+            // 组头：待提交（绿点标记）/ 变更。两组同住一个树容器（见下方用法）
+            const groupHead = (titleKey, files, side, bulkOp, bulkLabel) =>
+              h('div', { key: `gh-${side}`, style: styles.zoneHead },
+                side === 'staged'
+                  ? h('span', { style: { width: 6, height: 6, borderRadius: 999, background: 'var(--dsw-alias-state-success-primary)', flexShrink: 0 } })
+                  : null,
+                h('span', { style: { fontSize: 11, fontWeight: 600, color: 'var(--dsw-alias-label-secondary)', letterSpacing: 0.3 } }, t(titleKey)),
+                h('span', { style: styles.groupCount }, String(files.length)),
+                bulkOp
+                  ? h('button', {
+                      style: { ...styles.btn, ...styles.btnGhost, marginLeft: 'auto', fontSize: 10, padding: '1px 8px' },
+                      disabled: isBusy || Boolean(gitPanel.cmdBusy),
+                      onClick: () => stageAction(bulkOp, [...new Set(files.map((f) => f.path))]),
+                    }, gitPanel.cmdBusy === bulkOp ? '…' : bulkLabel)
+                  : null)
 
             // 分支列表：搜索过滤，当前分支永远置顶；不含"最近分支"区（保持简洁）
             const qBranch = gitQuery.trim().toLowerCase()
@@ -1437,70 +1440,84 @@ window.__ModuleLoader__.load({
               return null
             }
 
-            // 分支行（GitLens 式两行）：行1 = 名称 + 徽标 + 相对时间；行2 = 短sha + 提交主题（悬浮全文）
+            // 分支行（GitLens 式两行）：行1 = 名称 + 徽标 + 按钮；行2 = 短sha + 提交主题 + 相对时间（时间属于最新提交，右对齐放行尾）
             const commitLine = (b) =>
               b.subject || b.sha
                 ? h('div', {
                     style: {
                       ...styles.meta, fontSize: 10, padding: '0 8px 2px 24px',
-                      overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+                      display: 'flex', alignItems: 'center', gap: 6,
                     },
                     title: [b.sha, b.subject, b.when].filter(Boolean).join(' · '),
                   },
-                  b.sha ? h('span', { style: { fontFamily: 'ui-monospace, Consolas, monospace', opacity: 0.8 } }, b.sha) : null,
-                  b.sha && b.subject ? ' ' : null,
-                  b.subject || '')
+                    h('span', {
+                      style: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
+                    },
+                      b.sha ? h('span', { style: { fontFamily: 'ui-monospace, Consolas, monospace', opacity: 0.8 } }, b.sha) : null,
+                      b.sha && b.subject ? ' ' : null,
+                      b.subject || ''),
+                    b.when ? h('span', { style: { flexShrink: 0 } }, b.when) : null)
                 : null
 
             const branchRow = (b, section) =>
               h('div', {
                 key: `${section}-${b.name}`,
+                className: 'devctl-branch-row',
                 style: { padding: '1px 0' },
               },
                 h('div', {
                   style: { display: 'flex', alignItems: 'center', gap: 6, padding: '3px 8px', borderRadius: 6 },
                 },
-                h('button', {
+                // 名称占满弹性空间，徽标与操作按钮都靠右
+                h('span', {
                   className: b.current ? 'devctl-git-item is-current' : 'devctl-git-item',
-                  style: { display: 'flex', alignItems: 'center', gap: 6, padding: '2px 4px', borderRadius: 6, border: 'none', cursor: b.current ? 'default' : 'pointer', color: 'inherit', fontSize: 12, flex: 1, minWidth: 0 },
-                  disabled: b.current || isBusy,
-                  onClick: () => requestGitAction('switch', gitPanel.id, b.name),
+                  style: { display: 'flex', alignItems: 'center', gap: 6, padding: '2px 4px', borderRadius: 6, border: 'none', color: 'inherit', fontSize: 12, flex: 1, minWidth: 0, cursor: 'default' },
                 },
-                  h('span', { style: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } },
+                  h('span', { style: { minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } },
                     b.current ? `● ${b.name}` : `  ${b.name}`),
-                  b.current ? h('span', { style: { ...styles.meta, fontSize: 10 } }, t('git.current')) : null),
+                  b.current ? h('span', { style: { ...styles.meta, fontSize: 10, flexShrink: 0 } }, t('git.current')) : null),
                 remoteBadge(b),
-                baseBadge(b),
+                // 悬浮操作按钮：位于最右徽标的左侧
+                h('span', { className: 'devctl-branch-actions', style: { display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 } },
+                  // 切换分支：独立按钮（原行点击切换已取消）
+                  !b.current
+                    ? h('button', {
+                        style: { ...styles.btn, fontSize: 10, padding: '1px 6px' },
+                        disabled: isBusy || Boolean(gitPanel.cmdBusy),
+                        title: t('git.switchTo') + b.name,
+                        onClick: () => requestGitAction('switch', gitPanel.id, b.name),
+                      }, gitPanel.cmdBusy === 'switch' ? '…' : t('git.switch'))
+                    : null,
+                  // 非当前分支落后远端 → 不切分支原地快进（fetch refspec，只 ff）
+                  !b.current && b.behind && !b.ahead
+                    ? h('button', {
+                        style: { ...styles.btn, fontSize: 10, padding: '1px 6px' },
+                        disabled: isBusy || Boolean(gitPanel.cmdBusy),
+                        title: t('git.updateTip'),
+                        onClick: () => requestGitAction('update', gitPanel.id, b.name, remoteOf(b)),
+                      }, gitPanel.cmdBusy === 'update' ? '…' : t('git.update'))
+                    : null,
+                  // 合并进当前分支（非当前本地分支；冲突时状态卡会出现「放弃合并」）
+                  !b.current
+                    ? h('button', {
+                        style: { ...styles.btn, ...styles.btnGhost, fontSize: 10, padding: '1px 6px' },
+                        disabled: isBusy || Boolean(gitPanel.cmdBusy),
+                        title: t('git.mergeTip'),
+                        onClick: () => requestGitAction('merge', gitPanel.id, b.name),
+                      }, gitPanel.cmdBusy === 'merge' ? '…' : t('git.merge'))
+                    : null,
+                  // 删除本地分支（仅已合并；当前分支不给删；文字按钮，红色描边样式）
+                  !b.current
+                    ? h('button', {
+                        style: { ...styles.btn, ...styles.btnGhost, color: 'var(--dsw-alias-state-error-primary)', fontSize: 10, padding: '1px 6px' },
+                        disabled: isBusy || Boolean(gitPanel.cmdBusy),
+                        title: t('git.deleteTip'),
+                        onClick: () => requestGitAction('delete', gitPanel.id, b.name),
+                      }, t('git.delete'))
+                    : null),
+                // ↑↓ 徽标统一放最右侧：跟踪进度（vs upstream）+ 相对 main 的领先/落后
                 trackBadge(b),
-                // 非当前分支落后远端 → 不切分支原地快进（fetch refspec，只 ff）
-                !b.current && b.behind && !b.ahead
-                  ? h('button', {
-                      style: { ...styles.btn, fontSize: 10, padding: '1px 6px' },
-                      disabled: isBusy || Boolean(gitPanel.cmdBusy),
-                      title: t('git.updateTip'),
-                      onClick: () => requestGitAction('update', gitPanel.id, b.name, remoteOf(b)),
-                    }, gitPanel.cmdBusy === 'update' ? '…' : `⟳ ${t('git.update')}`)
-                  : null,
-                // 删除本地分支（仅已合并；当前分支不给删）
-                !b.current
-                  ? h('button', {
-                      style: { ...styles.btn, ...styles.btnGhost, color: 'var(--dsw-alias-state-error-primary)', fontSize: 10, padding: '1px 5px' },
-                      disabled: isBusy || Boolean(gitPanel.cmdBusy),
-                      title: t('git.deleteTip'),
-                      onClick: () => requestGitAction('delete', gitPanel.id, b.name),
-                    }, '×')
-                  : null,
-                // 合并进当前分支（非当前本地分支；冲突时状态卡会出现「放弃合并」）
-                !b.current
-                  ? h('button', {
-                      style: { ...styles.btn, ...styles.btnGhost, fontSize: 10, padding: '1px 6px' },
-                      disabled: isBusy || Boolean(gitPanel.cmdBusy),
-                      title: t('git.mergeTip'),
-                      onClick: () => requestGitAction('merge', gitPanel.id, b.name),
-                    }, gitPanel.cmdBusy === 'merge' ? '…' : `⇤ ${t('git.merge')}`)
-                  : null,
-                // 相对时间（行尾，次级色）
-                b.when ? h('span', { style: { ...styles.meta, fontSize: 10, flexShrink: 0 }, title: b.subject || '' }, b.when) : null),
+                baseBadge(b)),
                 commitLine(b))
 
             return h('div', { style: { ...styles.overlay, padding: '10px 12px' } },
@@ -1527,10 +1544,11 @@ window.__ModuleLoader__.load({
                         : dirty === 0 ? badge('✓', 'var(--dsw-alias-state-success-primary)', t('git.clean')) : null),
                     h('div', { style: styles.meta },
                       [st && st.ok ? st.upstream || t('git.noUpstream') : null,
-                       st && st.ok && st.untracked ? `${st.untracked} ${t('git.untracked')}` : null].filter(Boolean).join(' · '))),
-                  // 同步操作：behind>0 pull 高亮、待提交区有内容 commit 高亮、ahead>0 push 高亮
+                       st && st.ok && st.untracked ? `${st.untracked} ${t('git.untracked')}` : null,
+                       gitPanel.fetching ? '⟳ 同步远端中…' : null].filter(Boolean).join(' · '))),
+                  // 同步操作：pull 高亮（behind>0）、待提交区有内容 commit 高亮、ahead>0 push 高亮；
+                  // fetch 移到「远端分支」区头右侧（语义更贴近）
                   h('div', { style: { display: 'flex', gap: 4, flexWrap: 'wrap', justifyContent: 'flex-end' } },
-                    h('button', { style: { ...styles.btn, fontSize: 10, padding: '2px 8px' }, disabled: isBusy, title: t('git.confirm.fetch'), onClick: () => requestGitAction('fetch', gitPanel.id) }, `⟳ ${t('git.fetch')}`),
                     h('button', {
                       style: { ...(behind > 0 ? { ...styles.btn, ...styles.btnRun } : styles.btn), fontSize: 10, padding: '2px 8px' },
                       disabled: isBusy, title: t('git.confirm.pull'),
@@ -1609,13 +1627,31 @@ window.__ModuleLoader__.load({
                       title: t('git.legend'),
                       tabIndex: -1,
                     }, 'ⓘ'),
-                    // 变更文件双区树（默认展开）：待提交 / 变更，逐文件或全部暂存
+                    // 变更树（单一容器，默认展开）：根级分组 = 待提交(绿点) / 变更，
+                    // 组内目录链压缩；整个容器统一滚动（单一主滚动原则）
                     showFiles
-                      ? h('div', { key: 'files', style: { width: '100%' } },
-                          zone('git.staged', stagedFiles, 'staged', stagedFiles.length ? 'unstage' : null, `− ${t('git.unstageAll')}`, `− ${t('git.unstageSel')}`),
-                          zone('git.unstaged', unstagedFiles, 'unstaged', unstagedFiles.length ? 'stage' : null, `＋ ${t('git.stageAll')}`, `＋ ${t('git.stageSel')}`),
+                      ? h('div', {
+                          key: 'files',
+                          // width:100% —— 它是徽标行(flex-wrap)的子元素，必须整宽才换行独占。
+                          // 不设 maxHeight/内滚：树随内容自然增高，由面板整页滚动（单一主滚动容器）
+                          style: { ...styles.zone, width: '100%' },
+                        },
+                          stagedFiles.length
+                            ? [
+                                groupHead('git.staged', stagedFiles, 'staged', stagedFiles.length ? 'unstage' : null, `− ${t('git.unstageAll')}`),
+                                h('div', { key: 'gb-staged', style: { ...styles.zoneBody, maxHeight: 'none', borderBottom: 'none' } },
+                                  treeRows(buildTree(stagedFiles), '', 0, 'staged')),
+                              ]
+                            : null,
+                          unstagedFiles.length
+                            ? [
+                                groupHead('git.unstaged', unstagedFiles, 'unstaged', unstagedFiles.length ? 'stage' : null, `＋ ${t('git.stageAll')}`),
+                                h('div', { key: 'gb-unstaged', style: { ...styles.zoneBody, maxHeight: 'none', borderBottom: 'none' } },
+                                  treeRows(buildTree(unstagedFiles), '', 0, 'unstaged')),
+                              ]
+                            : null,
                           st.filesTruncated
-                            ? h('div', { style: { ...styles.meta, fontSize: 10, padding: '4px 0' } }, t('git.filesTruncated'))
+                            ? h('div', { style: { ...styles.meta, fontSize: 10, padding: '4px 8px' } }, t('git.filesTruncated'))
                             : null)
                       : null)
                 : null,
@@ -1638,22 +1674,34 @@ window.__ModuleLoader__.load({
                           }))
                       : null,
                     // 本地分支列表：当前分支不单独拎出（顶部状态卡已显示），
-                    // 与其他分支同列，● 圆点 + 「当前」标记区分，排序置顶
+                    // 与其他分支同列，● 圆点 + 「当前」标记区分，排序置顶；计数右对齐
                     locals.length
                       ? h('div', null,
                           h('div', { style: styles.sectionHead },
                             h('span', null, t('git.local')),
-                            h('span', { style: styles.groupCount }, String(locals.length)),
-                            br.base ? h('span', { style: { ...styles.meta, fontSize: 10, marginLeft: 4 } }, `${t('git.vsBase')} ${br.base}`) : null),
+                            br.base ? h('span', { style: { ...styles.meta, fontSize: 10, marginLeft: 4 } }, `${t('git.vsBase')} ${br.base}`) : null,
+                            h('span', { style: { ...styles.groupCount, marginLeft: 'auto' } }, String(locals.length))),
                           locals.map((b) => branchRow(b, 'local')))
                       : null,
                     remotes.length
                       ? h('div', { style: { marginTop: 10 } },
-                          h('div', { style: styles.sectionHead },
+                          // 区头行：左侧点按折叠/展开，右侧 fetch（与远端语义绑定）
+                          h('div', {
+                            style: { ...styles.sectionHead, cursor: 'pointer', userSelect: 'none' },
+                            onClick: () => setGitRemoteOpen((v) => !v),
+                            title: gitRemoteOpen ? t('collapseGroup') : t('expandGroup'),
+                          },
+                            h('span', { style: { width: '1em', flexShrink: 0 } }, gitRemoteOpen ? '▾' : '▸'),
                             h('span', null, t('git.remote')),
-                            h('span', { style: styles.groupCount }, String(remotes.length)),
-                            h('span', { style: { ...styles.meta, fontSize: 10, marginLeft: 4 } }, t('git.remoteHint'))),
-                          remotes.slice(0, 50).map((r) => {
+                            h('span', { style: { ...styles.groupCount, marginLeft: 'auto' } }, String(remotes.length)),
+                            h('button', {
+                              style: { ...styles.btn, ...styles.btnGhost, fontSize: 10, padding: '1px 8px', flexShrink: 0 },
+                              disabled: isBusy,
+                              title: t('git.confirm.fetch'),
+                              onClick: (e) => { e.stopPropagation(); requestGitAction('fetch', gitPanel.id) },
+                            }, gitPanel.fetching ? '⟳ …' : `⟳ ${t('git.fetch')}`)),
+                          gitRemoteOpen
+                            ? remotes.slice(0, 50).map((r) => {
                             // 去掉 origin/ 前缀：git switch <name> 会 DWIM 自动建本地跟踪分支
                             const short = r.name.replace(/^[^/]+\//, '')
                             const exists = localAll.some((b) => b.name === short)
@@ -1666,12 +1714,12 @@ window.__ModuleLoader__.load({
                                 title: exists ? t('git.switchTo') + short : `${t('git.trackCreate')} ${short}`,
                               },
                                 h('span', { style: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', textAlign: 'left' } }, `  ${short}`),
-                                // 远端分支同样给「落后|超前 main」的进度（与本地分支同源、同一条 for-each-ref）
-                                baseBadge(r),
-                                exists ? null : h('span', { style: { ...styles.meta, fontSize: 10 } }, '+track'),
-                                r.when ? h('span', { style: { ...styles.meta, fontSize: 10, flexShrink: 0 } }, r.when) : null),
+                                exists ? null : h('span', { style: { ...styles.meta, fontSize: 10, flexShrink: 0 } }, '+track'),
+                                // ↑↓ 徽标统一放最右侧（与本地分支行一致）
+                                baseBadge(r)),
                               commitLine(r))
-                          }))
+                            })
+                            : null)
                       : null)
                 : null)
           }
