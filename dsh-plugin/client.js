@@ -108,6 +108,12 @@ window.__ModuleLoader__.load({
 .devctl-branch-row:hover .devctl-branch-actions,
 .devctl-branch-row:focus-within .devctl-branch-actions { opacity: 1; }
 @media (hover: none) { .devctl-branch-actions { opacity: 1; } }
+/* 骨架屏：git detail 加载期占位（纯 CSS 呼吸动画，零 JS 开销） */
+@keyframes devctl-shimmer { 0% { opacity: .45; } 50% { opacity: 1; } 100% { opacity: .45; } }
+.devctl-skel { border-radius: 6px; background: var(--dsw-alias-bg-layer-2); animation: devctl-shimmer 1.2s ease-in-out infinite; }
+/* toast 入场：轻微下移淡入 */
+@keyframes devctl-toast-in { from { opacity: 0; transform: translateY(-6px); } to { opacity: 1; transform: none; } }
+.devctl-toast { animation: devctl-toast-in .18s ease-out; }
 `
     function ensureChipCss() {
       if (typeof document === 'undefined' || document.getElementById('devctl-chip-css')) return
@@ -187,6 +193,7 @@ window.__ModuleLoader__.load({
           'git.remote': '远端分支',
           'git.dirty': '有改动',
           'git.clean': '工作区干净',
+          'git.cleanHint': '没有待提交的变更，可直接拉取 / 推送同步远端',
           'git.noUpstream': '未跟踪远端',
           'git.detached': 'detached HEAD',
           'git.nonGit': '该目录不是 git 仓库',
@@ -325,6 +332,7 @@ window.__ModuleLoader__.load({
           'git.remote': 'Remote branches',
           'git.dirty': 'dirty',
           'git.clean': 'clean',
+          'git.cleanHint': 'no pending changes; pull / push to sync with remote',
           'git.noUpstream': 'no upstream',
           'git.detached': 'detached HEAD',
           'git.nonGit': 'not a git repository',
@@ -459,7 +467,19 @@ window.__ModuleLoader__.load({
           const [busy, setBusy] = useState('')
           // 会话级免确认集合（Set<"projectId/taskName">，不持久化，刷新即重置）
           const [quickRun, setQuickRun] = useState(() => new Set())
-          const [notice, setNotice] = useState(null)
+          // toast 栈：支持多条堆叠；错误/带撤销的保留，成功/提示类 4s 自动消失
+          const [notices, setNotices] = useState([])
+          const noticeSeq = useRef(0)
+          const notify = useCallback((n) => {
+            const id = ++noticeSeq.current
+            setNotices((list) => [...list.slice(-3), { id, ...n }])
+            if (!n.error && !n.undo) {
+              setTimeout(() => setNotices((list) => list.filter((x) => x.id !== id)), 4000)
+            }
+          }, [])
+          const dismissNotice = useCallback((id) => {
+            setNotices((list) => list.filter((x) => x.id !== id))
+          }, [])
           const [error, setError] = useState(null)
           const [loading, setLoading] = useState(true)
           const [confirm, setConfirm] = useState(null)
@@ -556,23 +576,15 @@ window.__ModuleLoader__.load({
             if (el && con && con.autoScroll) el.scrollTop = el.scrollHeight
           }, [con && con.text, con && con.autoScroll])
 
-          // toast 自动消退：普通成功提示 4s 后消失；错误/带撤销的保留到用户处理
-          useEffect(() => {
-            if (!notice || notice.error || notice.undo) return undefined
-            const timer = setTimeout(() => setNotice(null), 4000)
-            return () => clearTimeout(timer)
-          }, [notice])
-
           const act = async (label, fn) => {
             setBusy(label)
-            setNotice(null)
             try {
               const msg = await fn()
-              setNotice(msg)
+              notify(msg)
               await loadStatus()
               if (msg && msg.reloadProjects) await loadProjects()
             } catch (e) {
-              setNotice({ error: `${t('failed')}: ${e.message}` })
+              notify({ error: `${t('failed')}: ${e.message}` })
             } finally {
               setBusy('')
             }
@@ -601,7 +613,6 @@ window.__ModuleLoader__.load({
             if (mode === 'run' && task.section !== 'release' && quickRun.has(`${project.id}/${task.name}`)) {
               return runDirect(project, task)
             }
-            setNotice(null)
             setConfirm({
               mode, project, task, plan: null, loading: true, error: null,
               module: null, profile: null, pendingScope: null,
@@ -834,9 +845,7 @@ window.__ModuleLoader__.load({
               wordBreak: 'break-all',
             },
             toast: {
-              position: 'absolute', top: 10, left: '50%', transform: 'translateX(-50%)',
-              zIndex: 30, maxWidth: '92%', display: 'flex', alignItems: 'center', gap: 6,
-              padding: '7px 10px', borderRadius: 8, fontSize: 12,
+              borderRadius: 8,
               border: '1px solid var(--dsw-alias-border-l2)',
               background: 'var(--dsw-alias-bg-overlay)',
               boxShadow: '0 6px 20px rgba(0,0,0,0.22)',
@@ -992,24 +1001,47 @@ window.__ModuleLoader__.load({
                   : h('span', { key: `t${i}`, style: { color: 'var(--dsw-alias-label-primary)', fontWeight: 600, padding: '2px 5px' } }, p.label),
               ]))
 
-          // 反馈改为顶部悬浮 toast（原底部一行条容易被抽屉/页面盖住）
+          // toast 栈：顶部居中堆叠（最多 4 条），左侧色条区分类型——
+          // 绿 = 成功、红 = 错误、橙 = 带撤销的操作反馈
           const noticeBar = () => {
-            if (!notice) return null
-            const isErr = Boolean(notice.error)
+            if (!notices.length) return null
             return h('div', {
               style: {
-                ...styles.toast,
-                borderColor: isErr ? 'var(--dsw-alias-state-error-primary)' : 'var(--dsw-alias-border-l2)',
-                color: isErr ? 'var(--dsw-alias-state-error-primary)' : 'var(--dsw-alias-label-primary)',
+                position: 'absolute', top: 10, left: '50%', transform: 'translateX(-50%)',
+                zIndex: 30, display: 'flex', flexDirection: 'column', gap: 6, width: '92%', maxWidth: 420,
+                pointerEvents: 'none',
               },
             },
-              h('span', { style: styles.noticeText }, isErr ? notice.error : notice.text),
-              isErr ? h('button', { style: { ...styles.btn, fontSize: 10, padding: '1px 6px' }, onClick: () => navigator.clipboard?.writeText(notice.error) }, t('copy')) : null,
-              notice && notice.undo ? h('button', {
-                style: styles.btn,
-                onClick: () => { const u = notice.undo; setNotice(null); u() },
-              }, t('undo')) : null,
-              h('button', { style: { ...styles.btn, ...styles.btnGhost, fontSize: 10, padding: '1px 6px' }, onClick: () => setNotice(null) }, '×'))
+              notices.map((n) => {
+                const isErr = Boolean(n.error)
+                const isWarn = !isErr && Boolean(n.undo)
+                const barColor = isErr
+                  ? 'var(--dsw-alias-state-error-primary)'
+                  : isWarn ? 'var(--dsw-alias-state-warn-primary)' : 'var(--dsw-alias-state-success-primary)'
+                return h('div', {
+                  key: n.id,
+                  className: 'devctl-toast',
+                  style: {
+                    ...styles.toast,
+                    display: 'flex', alignItems: 'center', gap: 8,
+                    padding: '7px 10px 7px 0', pointerEvents: 'auto',
+                    color: 'var(--dsw-alias-label-primary)',
+                    overflow: 'hidden',
+                  },
+                },
+                  // 左侧类型色条
+                  h('span', { style: { flexShrink: 0, alignSelf: 'stretch', width: 3, borderRadius: 2, background: barColor } }),
+                  h('span', { style: { ...styles.noticeText, fontSize: 12, wordBreak: 'break-all' } }, isErr ? n.error : n.text),
+                  isErr ? h('button', { style: { ...styles.btn, ...styles.btnGhost, fontSize: 10, padding: '1px 6px', flexShrink: 0 }, onClick: () => navigator.clipboard?.writeText(n.error) }, t('copy')) : null,
+                  n.undo ? h('button', {
+                    style: { ...styles.btn, fontSize: 10, padding: '1px 6px', flexShrink: 0 },
+                    onClick: () => { const u = n.undo; dismissNotice(n.id); u() },
+                  }, t('undo')) : null,
+                  h('button', {
+                    style: { ...styles.btn, ...styles.btnGhost, fontSize: 11, padding: '1px 5px', flexShrink: 0 },
+                    onClick: () => dismissNotice(n.id),
+                  }, '×'))
+              }))
           }
 
           /* ---------------- git：Tier1 按需详情 + Tier2 显式操作 ---------------- */
@@ -1080,7 +1112,7 @@ window.__ModuleLoader__.load({
             } catch (e) {
               console.error('[devctl] git preview failed:', e)
               const msg = `git ${op}: ${e.message}`
-              setNotice({ error: msg })
+              notify({ error: msg })
               // 错误同时显示在 git 面板里（底部 notice 一行小字容易被忽略）
               setGitPanel((g) => (g && g.id === id ? { ...g, error: msg } : g))
             } finally {
@@ -1112,7 +1144,7 @@ window.__ModuleLoader__.load({
                       ? '（待提交区没有内容？先把文件加入待提交区；或信息为空）'
                       : ''
                 const msg = `git ${cur.op} 失败: ${reason}${hint}`
-                setNotice({ error: msg })
+                notify({ error: msg })
                 setGitPanel((g) => (g && g.id === cur.id ? { ...g, error: msg } : g))
                 // merge 冲突恰恰需要看现场：静默刷新详情让冲突横幅/清单出现（错误信息仍在面板顶部）
                 if (cur.op === 'merge') {
@@ -1126,7 +1158,7 @@ window.__ModuleLoader__.load({
               const del = cur.op === 'fetch' && Array.isArray(r.deleted) && r.deleted.length
                 ? `清理了 ${r.deleted.length} 个远端已删分支：${r.deleted.slice(0, 3).join('、')}${r.deleted.length > 3 ? ` 等 ${r.deleted.length} 个` : ''}`
                 : ''
-              setNotice({ text: `${cur.id} · git ${cur.op} 完成${del ? `，${del}` : ''}${r.out ? `：${String(r.out).split('\n')[0].slice(0, 120)}` : ''}` })
+              notify({ text: `${cur.id} · git ${cur.op} 完成${del ? `，${del}` : ''}${r.out ? `：${String(r.out).split('\n')[0].slice(0, 120)}` : ''}` })
               // 静默刷新：保住搜索/展开/滚动位置，避免整页重挂闪烁
               await refreshGitDetail(cur.id)
               // git 面板是 inset:0 覆盖层，会挡住底部 notice 条，所以同时写进面板
@@ -1134,7 +1166,7 @@ window.__ModuleLoader__.load({
               await loadProjects()       // Tier0 分支名也可能变了
             } catch (e) {
               const msg = `git ${cur.op} 失败: ${e.message}`
-              setNotice({ error: msg })
+              notify({ error: msg })
               setGitPanel((g) => (g && g.id === cur.id ? { ...g, error: msg } : g))
             } finally {
               setBusy('')
@@ -1161,7 +1193,7 @@ window.__ModuleLoader__.load({
               const r = await post('/git-action', { id: gitPanel.id, op, paths })
               if (r.ok === false) {
                 const msg = `git ${op} 失败: ${String(r.error || '').split('\n')[0].slice(0, 160)}`
-                setNotice({ error: msg })
+                notify({ error: msg })
                 setGitPanel((g) => (g ? { ...g, error: msg, cmdBusy: null } : g))
                 return
               }
@@ -1170,7 +1202,7 @@ window.__ModuleLoader__.load({
               await refreshGitDetail(gitPanel.id)
             } catch (e) {
               const msg = `git ${op} 失败: ${e.message}`
-              setNotice({ error: msg })
+              notify({ error: msg })
               setGitPanel((g) => (g ? { ...g, error: msg, cmdBusy: null } : g))
             }
           }
@@ -1654,9 +1686,24 @@ window.__ModuleLoader__.load({
                             ? h('div', { style: { ...styles.meta, fontSize: 10, padding: '4px 8px' } }, t('git.filesTruncated'))
                             : null)
                       : null)
-                : null,
+                // 空态：工作区干净（无任何变更/未跟踪文件）时给一张居中卡片，
+                // 比一片空白更明确地告诉用户"这里没有待办"
+                : st && st.ok && !(st.files && st.files.length)
+                  ? h('div', { style: styles.emptyState },
+                      h('div', { style: { fontSize: 22, lineHeight: 1.4 } }, '✓'),
+                      h('div', { style: { color: 'var(--dsw-alias-label-primary)', fontWeight: 600 } }, t('git.clean')),
+                      h('div', { style: { fontSize: 11 } }, t('git.cleanHint')))
+                  : null,
 
-              gitPanel.loading ? h('div', { style: { ...styles.meta, padding: '12px 0' } }, t('loading')) : null,
+              // 加载骨架：hero 一条 + 分支行若干（纯 CSS 呼吸动画，~1s spawn 期间不再是静止空白）
+              gitPanel.loading
+                ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 8, padding: '6px 0' } },
+                    h('div', { className: 'devctl-skel', style: { height: 42 } }),
+                    [0, 1, 2, 3].map((i) =>
+                      h('div', { key: i, style: { display: 'flex', flexDirection: 'column', gap: 4 } },
+                        h('div', { className: 'devctl-skel', style: { height: 16, width: `${58 - i * 7}%` } }),
+                        h('div', { className: 'devctl-skel', style: { height: 10, width: `${40 + i * 5}%`, opacity: 0.6 } }))))
+                : null,
               gitPanel.error ? h('div', { style: { color: 'var(--dsw-alias-state-error-primary)', padding: '8px 0' } }, gitPanel.error) : null,
               // fetch 后的一次性提示（本次清理了哪些远端已删分支）；openGitPanel 会重置
               gitPanel.info ? h('div', { style: { ...styles.meta, color: 'var(--dsw-alias-state-warn-primary)', padding: '6px 0' } }, gitPanel.info) : null,
@@ -1772,7 +1819,7 @@ window.__ModuleLoader__.load({
           const openInSidebar = (absPath, relPath) => {
             const sid = ctx.sidebarRight.mounted ? ctx.sidebarRight.mounted.getSnapshot() : undefined
             if (!sid) {
-              setNotice({ error: '当前没有活动会话，无法在侧边栏打开文件' })
+              notify({ error: '当前没有活动会话，无法在侧边栏打开文件' })
               return
             }
             const abs = (absPath + '/' + relPath).replace(/\\/g, '/')
@@ -1917,9 +1964,9 @@ window.__ModuleLoader__.load({
               kv(t('task'), `${taskText(task)}  (${task.name})`),
               planLoading && !plan
                 ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 6, marginTop: 10 } },
-                    h('div', { style: { ...styles.skelBar, width: '70%' } }),
-                    h('div', { style: { ...styles.skelBar, width: '90%' } }),
-                    h('div', { style: { ...styles.skelBar, width: '45%' } }))
+                    h('div', { className: 'devctl-skel', style: { ...styles.skelBar, width: "70%" } }),
+                    h('div', { className: 'devctl-skel', style: { ...styles.skelBar, width: "90%" } }),
+                    h('div', { className: 'devctl-skel', style: { ...styles.skelBar, width: "45%" } }))
                 : null,
               planError ? h('div', { style: { color: 'var(--dsw-alias-state-error-primary)', marginTop: 6 } }, planError) : null,
               plan && plan.note
@@ -2134,9 +2181,9 @@ window.__ModuleLoader__.load({
           if (loading && !projects.length) {
             for (let i = 0; i < 6; i++) {
               rows.push(h('div', { key: `sk-${i}`, style: styles.skeletonRow },
-                h('div', { style: { ...styles.skelBar, width: `${40 + ((i * 13) % 30)}%` } }),
-                h('div', { style: { ...styles.skelBar, width: 34, marginLeft: 'auto' } }),
-                h('div', { style: { ...styles.skelBar, width: 34 } })))
+                h('div', { className: 'devctl-skel', style: { ...styles.skelBar, width: `${40 + ((i * 13) % 30)}%` } }),
+                h('div', { className: 'devctl-skel', style: { ...styles.skelBar, width: 34, marginLeft: 'auto' } }),
+                h('div', { className: 'devctl-skel', style: { ...styles.skelBar, width: 34 } })))
             }
           }
 
@@ -2298,9 +2345,9 @@ window.__ModuleLoader__.load({
                   onClick: async () => {
                     try {
                       const r = await post('/open-config', {})
-                      setNotice({ text: `已在编辑器中打开：${r.file}` })
+                      notify({ text: `已在编辑器中打开：${r.file}` })
                     } catch (e) {
-                      setNotice({ error: `打开配置失败: ${e.message}` })
+                      notify({ error: `打开配置失败: ${e.message}` })
                     }
                   },
                 }, '⚙'),
