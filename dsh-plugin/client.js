@@ -104,16 +104,32 @@ window.__ModuleLoader__.load({
 .devctl-file-row.is-conflict:hover { background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 16%, transparent); }
 .devctl-git-item.is-current { color: var(--dsw-alias-brand-primary); font-weight: 600; background: color-mix(in srgb, var(--dsw-alias-brand-primary) 8%, transparent); border-radius: 6px; }
 /* 分支行操作按钮：默认隐藏，悬浮/聚焦该行才出现（键盘可达性用 :focus-within） */
-.devctl-branch-actions { opacity: 0; transition: opacity .12s ease; }
+/* 分支行操作按钮：绝对定位悬浮层（悬浮时覆盖行尾徽标，底色+阴影保证可读），
+   不占布局空间——出现/消失不会挤压分支名造成跳动 */
+.devctl-branch-actions {
+  position: absolute; right: 2px; top: 50%; transform: translateY(-50%);
+  display: flex; align-items: center; gap: 2px; padding: 1px 2px;
+  background: var(--dsw-alias-bg-overlay); border-radius: 6px;
+  box-shadow: 0 2px 10px rgba(0,0,0,0.28);
+  opacity: 0; pointer-events: none; transition: opacity .12s ease;
+}
 .devctl-branch-row:hover .devctl-branch-actions,
-.devctl-branch-row:focus-within .devctl-branch-actions { opacity: 1; }
-@media (hover: none) { .devctl-branch-actions { opacity: 1; } }
+.devctl-branch-row:focus-within .devctl-branch-actions { opacity: 1; pointer-events: auto; }
+@media (hover: none) { .devctl-branch-actions { opacity: 1; pointer-events: auto; } }
 /* 骨架屏：git detail 加载期占位（纯 CSS 呼吸动画，零 JS 开销） */
 @keyframes devctl-shimmer { 0% { opacity: .45; } 50% { opacity: 1; } 100% { opacity: .45; } }
 .devctl-skel { border-radius: 6px; background: var(--dsw-alias-bg-layer-2); animation: devctl-shimmer 1.2s ease-in-out infinite; }
 /* toast 入场：轻微下移淡入 */
 @keyframes devctl-toast-in { from { opacity: 0; transform: translateY(-6px); } to { opacity: 1; transform: none; } }
 .devctl-toast { animation: devctl-toast-in .18s ease-out; }
+/* 抽屉动效：遮罩淡入 + 抽屉上滑淡入 */
+@keyframes devctl-fade-in { from { opacity: 0; } }
+.devctl-mask { animation: devctl-fade-in .15s ease-out; }
+@keyframes devctl-slide-up { from { opacity: 0; transform: translateY(16px); } }
+.devctl-drawer { animation: devctl-slide-up .18s ease-out; }
+/* 区块展开入场：轻微上移淡入（远端分支区/文件树等条件渲染的容器） */
+@keyframes devctl-expand-in { from { opacity: 0; transform: translateY(-4px); } }
+.devctl-expand-in { animation: devctl-expand-in .15s ease-out; }
 `
     function ensureChipCss() {
       if (typeof document === 'undefined' || document.getElementById('devctl-chip-css')) return
@@ -983,9 +999,11 @@ window.__ModuleLoader__.load({
                   h('span', { style: styles.kvVal }, String(v)))
 
           // 抽屉 + 遮罩：压暗底层、点击关闭、阻断抽屉下方交互
-          //（否则提交弹窗开着还能点到暂存区的 −，状态会和弹窗内计数打架）
+          //（否则提交弹窗开着还能点到暂存区的 −，状态会和弹屉内计数打架）
+          // 入场动效：遮罩淡入、抽屉上滑（纯 CSS，卸载瞬时无退场动画——保持简单）
           const drawerWith = (onClose, drawer) => h(React.Fragment, null,
             h('div', {
+              className: 'devctl-mask',
               style: { position: 'absolute', inset: 0, background: 'rgba(0,0,0,0.28)', zIndex: 15 },
               onClick: onClose,
             }),
@@ -1498,9 +1516,9 @@ window.__ModuleLoader__.load({
                 style: { padding: '1px 0' },
               },
                 h('div', {
-                  style: { display: 'flex', alignItems: 'center', gap: 6, padding: '3px 8px', borderRadius: 6 },
+                  // position:relative —— 悬浮操作按钮层的定位锚点
+                  style: { position: 'relative', display: 'flex', alignItems: 'center', gap: 6, padding: '3px 8px', borderRadius: 6 },
                 },
-                // 名称占满弹性空间，徽标与操作按钮都靠右
                 h('span', {
                   className: b.current ? 'devctl-git-item is-current' : 'devctl-git-item',
                   style: { display: 'flex', alignItems: 'center', gap: 6, padding: '2px 4px', borderRadius: 6, border: 'none', color: 'inherit', fontSize: 12, flex: 1, minWidth: 0, cursor: 'default' },
@@ -1509,8 +1527,8 @@ window.__ModuleLoader__.load({
                     b.current ? `● ${b.name}` : `  ${b.name}`),
                   b.current ? h('span', { style: { ...styles.meta, fontSize: 10, flexShrink: 0 } }, t('git.current')) : null),
                 remoteBadge(b),
-                // 悬浮操作按钮：位于最右徽标的左侧
-                h('span', { className: 'devctl-branch-actions', style: { display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 } },
+                // 悬浮操作按钮：绝对定位悬浮层（CSS 已定，不占布局空间）
+                h('span', { className: 'devctl-branch-actions' },
                   // 切换分支：独立按钮（原行点击切换已取消）
                   !b.current
                     ? h('button', {
@@ -1664,6 +1682,7 @@ window.__ModuleLoader__.load({
                     showFiles
                       ? h('div', {
                           key: 'files',
+                          className: 'devctl-expand-in',
                           // width:100% —— 它是徽标行(flex-wrap)的子元素，必须整宽才换行独占。
                           // 不设 maxHeight/内滚：树随内容自然增高，由面板整页滚动（单一主滚动容器）
                           style: { ...styles.zone, width: '100%' },
@@ -1748,7 +1767,8 @@ window.__ModuleLoader__.load({
                               onClick: (e) => { e.stopPropagation(); requestGitAction('fetch', gitPanel.id) },
                             }, gitPanel.fetching ? '⟳ …' : `⟳ ${t('git.fetch')}`)),
                           gitRemoteOpen
-                            ? remotes.slice(0, 50).map((r) => {
+                            ? h('div', { key: 'remote-list', className: 'devctl-expand-in' },
+                              remotes.slice(0, 50).map((r) => {
                             // 去掉 origin/ 前缀：git switch <name> 会 DWIM 自动建本地跟踪分支
                             const short = r.name.replace(/^[^/]+\//, '')
                             const exists = localAll.some((b) => b.name === short)
@@ -1765,7 +1785,7 @@ window.__ModuleLoader__.load({
                                 // ↑↓ 徽标统一放最右侧（与本地分支行一致）
                                 baseBadge(r)),
                               commitLine(r))
-                            })
+                            }))
                             : null)
                       : null)
                 : null)
@@ -1780,7 +1800,7 @@ window.__ModuleLoader__.load({
             // 起草层随时反映当前待提交区（用户可能回列表继续勾选）
             const sd = gitPanel && gitPanel.id === d.id ? gitPanel.data : null
             const staged = sd && sd.status && sd.status.ok ? sd.status.files.filter((f) => f.staged) : []
-            return drawerWith(() => setGitCommitDraft(null), h('div', { style: styles.drawer },
+            return drawerWith(() => setGitCommitDraft(null), h('div', { className: 'devctl-drawer', style: styles.drawer },
               crumbs([
                 { label: t('nav.projects'), onClick: () => setGitCommitDraft(null) },
                 { label: `${d.id} · ${t('git')}` },
@@ -1852,7 +1872,7 @@ window.__ModuleLoader__.load({
                 h('span', { style: { width: '1ch', flexShrink: 0, color: 'var(--dsw-alias-label-secondary)', opacity: 0.6 } }, mark),
                 h('span', { style: { flex: 1, minWidth: 0, overflowX: 'auto', color } }, l))
             }
-            return drawerWith(() => setGitDiff(null), h('div', { style: styles.drawer },
+            return drawerWith(() => setGitDiff(null), h('div', { className: 'devctl-drawer', style: styles.drawer },
               h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 } },
                 h('div', { style: { flex: 1, minWidth: 0 } },
                   crumbs([
@@ -1911,7 +1931,7 @@ window.__ModuleLoader__.load({
           const renderGitConfirm = () => {
             const isDelete = gitConfirm.op === 'delete'
             const isDanger = isDelete || gitConfirm.op === 'merge-abort'
-            return drawerWith(() => setGitConfirm(null), h('div', { style: styles.drawer },
+            return drawerWith(() => setGitConfirm(null), h('div', { className: 'devctl-drawer', style: styles.drawer },
               h('div', { style: { ...styles.confirmTitle, ...(isDanger ? { color: 'var(--dsw-alias-state-error-primary)' } : {}) } },
                 t(`git.confirm.${gitConfirm.op}`)),
               h('div', { ...styles.meta, marginBottom: 8 }, t('confirmHint')),
@@ -1953,7 +1973,7 @@ window.__ModuleLoader__.load({
           const renderConfirm = () => {
             const { mode, project, task, plan, loading: planLoading, error: planError } = confirm
             const isRelease = task.section === 'release'
-            return drawerWith(() => setConfirm(null), h('div', { style: styles.drawer },
+            return drawerWith(() => setConfirm(null), h('div', { className: 'devctl-drawer', style: styles.drawer },
               h('div', { style: styles.confirmTitle },
                 isRelease ? t('confirmRelease') : mode === 'run' ? t('confirmRun') : t('confirmBuild')),
               h('div', {
