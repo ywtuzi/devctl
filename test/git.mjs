@@ -1,5 +1,5 @@
 // git 集成：分支直读（零 spawn）+ 按需 status/branches + 显式操作
-import { parseStatusSb, readBranchFast, findGitDir, parseNumstat, numstatNewPath } from '../src/git.js'
+import { parseStatusSb, readBranchFast, findGitDir, parseNumstat, numstatNewPath, gitLog } from '../src/git.js'
 import { mkdtempSync, writeFileSync, mkdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -92,6 +92,39 @@ try {
   ok('worktree .git file', readBranchFast(wt).branch === 'wt-branch')
 } finally {
   rmSync(tmp, { recursive: true, force: true })
+}
+
+// gitLog：真实临时仓 + rev 注入防护（e2e，spawn 一次 git）
+{
+  const ltmp = mkdtempSync(join(tmpdir(), 'devctl-gitlog-'))
+  const repo = join(ltmp, 'repo')
+  mkdirSync(repo, { recursive: true })
+  writeFileSync(join(repo, 'package.json'), '{"name":"logrepo"}\n')
+  const { execFileSync } = await import('node:child_process')
+  const g = (...a) => execFileSync('git', ['-C', repo, ...a], { encoding: 'utf8' })
+  try {
+    g('init', '-b', 'main')
+    g('config', 'user.name', 'tester')
+    g('config', 'user.email', 't@t')
+    writeFileSync(join(repo, 'a.txt'), '1\n')
+    g('add', '.')
+    g('commit', '-m', 'first commit')
+    writeFileSync(join(repo, 'a.txt'), '1\n2\n')
+    g('add', '.')
+    g('commit', '-m', 'second')
+    const lr = await gitLog(repo, 'main', 20)
+    ok('gitLog ok', lr.ok === true)
+    ok('gitLog count', lr.commits.length === 2)
+    ok('gitLog fields', lr.commits[0].subject === 'second' && Boolean(lr.commits[0].sha) && lr.commits[0].author === 'tester' && Boolean(lr.commits[0].when))
+    ok('gitLog order newest first', lr.commits[0].sha !== lr.commits[1].sha)
+    const lr1 = await gitLog(repo, 'main', 1)
+    ok('gitLog -n clamps', lr1.commits.length === 1)
+    const bad = await gitLog(repo, '--evil')
+    ok('gitLog rejects dash rev', bad.ok === false)
+  } finally {
+    // Windows 下 git 句柄/杀软可能短暂锁文件：清理失败不判失败，留给系统临时目录
+    try { rmSync(ltmp, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }) } catch { /* ignore */ }
+  }
 }
 
 if (failed) {

@@ -210,6 +210,8 @@ window.__ModuleLoader__.load({
           'git.dirty': '有改动',
           'git.clean': '工作区干净',
           'git.cleanHint': '没有待提交的变更，可直接拉取 / 推送同步远端',
+          'git.historyTip': '点击展开 / 收起最近提交记录',
+          'git.historyEmpty': '（没有提交记录）',
           'git.noUpstream': '未跟踪远端',
           'git.detached': 'detached HEAD',
           'git.nonGit': '该目录不是 git 仓库',
@@ -349,6 +351,8 @@ window.__ModuleLoader__.load({
           'git.dirty': 'dirty',
           'git.clean': 'clean',
           'git.cleanHint': 'no pending changes; pull / push to sync with remote',
+          'git.historyTip': 'click to expand / collapse recent commits',
+          'git.historyEmpty': '(no commits)',
           'git.noUpstream': 'no upstream',
           'git.detached': 'detached HEAD',
           'git.nonGit': 'not a git repository',
@@ -473,6 +477,10 @@ window.__ModuleLoader__.load({
           const [gitCollapsedDirs, setGitCollapsedDirs] = useState(() => new Set())
           // 远端分支默认收起（本地分支常看，远端只在需要切/建分支时展开）
           const [gitRemoteOpen, setGitRemoteOpen] = useState(false)
+          // 分支提交记录展开：Set<`${section}:${分支名}`>（section=local|remote）
+          const [gitLogOpen, setGitLogOpen] = useState(() => new Set())
+          // 已拉取的提交记录：{ [同上key]: { loading, commits, error } }
+          const [gitLogs, setGitLogs] = useState({})
           // 文件 diff 查看层：{ id, path, side, loading, unified, untracked, truncated, error }
           const [gitDiff, setGitDiff] = useState(null)
           const [excluded, setExcluded] = useState([])
@@ -1071,6 +1079,9 @@ window.__ModuleLoader__.load({
             setGitQuery('')
             setGitCommitDraft(null)
             setGitDiff(null)
+            // 提交记录展开态/缓存随项目重置
+            setGitLogOpen(new Set())
+            setGitLogs({})
             // 变更文件清单：null = 未表态，随数据自动决定（有变更默认展开）
             setGitShowFiles(null)
             setGitPanel({ id, loading: true, data: null, error: null })
@@ -1120,6 +1131,24 @@ window.__ModuleLoader__.load({
           // git 写操作：先预演拿命令，弹确认卡（与 run/build 同款交互）。
           // op 'update' 时 remote 由分支 upstream 推出（面板已有数据，服务端预演零 spawn）
           const remoteOf = (b) => (b && b.upstream ? b.upstream.split('/')[0] : 'origin')
+
+          // 展开/收起分支提交记录：首次展开才请求（1 次 spawn，服务端 5min 缓存兜底）
+          const toggleBranchLog = (id, section, branch) => {
+            const key = `${section}:${branch}`
+            const willOpen = !gitLogOpen.has(key)
+            setGitLogOpen((s) => {
+              const next = new Set(s)
+              if (willOpen) next.add(key)
+              else next.delete(key)
+              return next
+            })
+            if (willOpen && gitLogs[key] === undefined) {
+              setGitLogs((m) => ({ ...m, [key]: { loading: true } }))
+              call(`/git-log?id=${encodeURIComponent(id)}&branch=${encodeURIComponent(branch)}`)
+                .then((d) => setGitLogs((m) => ({ ...m, [key]: { loading: false, commits: d.commits || [] } })))
+                .catch((e) => setGitLogs((m) => ({ ...m, [key]: { loading: false, error: e.message } })))
+            }
+          }
 
           const requestGitAction = async (op, id, branch, remote, msg) => {
             // 立即给出点击反馈：git 面板进入 busy，避免"没有反应"的观感
@@ -1509,11 +1538,40 @@ window.__ModuleLoader__.load({
                     b.when ? h('span', { style: { flexShrink: 0 } }, b.when) : null)
                 : null
 
+            // 提交记录展开块：点分支行内联展开最近 20 条（首展 1 次 spawn + 缓存）
+            const historyBlock = (section, branch) => {
+              const key = `${section}:${branch}`
+              if (!gitLogOpen.has(key)) return null
+              const rec = gitLogs[key]
+              if (!rec || rec.loading) {
+                return h('div', { key: 'log', className: 'devctl-expand-in', style: { display: 'flex', flexDirection: 'column', gap: 5, padding: '4px 8px 6px 26px' } },
+                  [0, 1, 2].map((i) => h('div', { key: i, className: 'devctl-skel', style: { height: 12, width: `${85 - i * 12}%` } })))
+              }
+              if (rec.error) {
+                return h('div', { key: 'log', className: 'devctl-expand-in', style: { padding: '2px 8px 6px 26px', color: 'var(--dsw-alias-state-error-primary)', fontSize: 11 } },
+                  `git log 失败: ${rec.error}`)
+              }
+              if (!rec.commits.length) {
+                return h('div', { key: 'log', className: 'devctl-expand-in', style: { ...styles.meta, fontSize: 11, padding: '2px 8px 6px 26px' } }, t('git.historyEmpty'))
+              }
+              return h('div', { key: 'log', className: 'devctl-expand-in', style: { padding: '2px 8px 6px 22px' } },
+                rec.commits.map((cm) =>
+                  h('div', { key: cm.sha + cm.subject, style: { padding: '2px 0', borderLeft: '1px solid var(--dsw-alias-border-l2)', paddingLeft: 10, marginLeft: 4 } },
+                    h('div', { style: { display: 'flex', alignItems: 'baseline', gap: 6, fontSize: 11 } },
+                      h('span', { style: { fontFamily: 'ui-monospace, Consolas, monospace', color: 'var(--dsw-alias-label-secondary)', flexShrink: 0 } }, cm.sha),
+                      h('span', { style: { minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }, title: cm.subject }, cm.subject)),
+                    h('div', { style: { ...styles.meta, fontSize: 10, marginTop: 1 } },
+                      [cm.author, cm.when].filter(Boolean).join(' · ')))))
+            }
+
             const branchRow = (b, section) =>
               h('div', {
                 key: `${section}-${b.name}`,
                 className: 'devctl-branch-row',
-                style: { padding: '1px 0' },
+                // 行点击 = 展开/收起提交记录（按钮点击不冒泡触发）
+                style: { padding: '1px 0', cursor: 'pointer' },
+                title: t('git.historyTip'),
+                onClick: (e) => { if (e.target.closest('button')) return; toggleBranchLog(gitPanel.id, section === 'remote' ? 'remote' : 'local', b.name) },
               },
                 h('div', {
                   // position:relative —— 悬浮操作按钮层的定位锚点
@@ -1568,7 +1626,8 @@ window.__ModuleLoader__.load({
                 // ↑↓ 徽标统一放最右侧：跟踪进度（vs upstream）+ 相对 main 的领先/落后
                 trackBadge(b),
                 baseBadge(b)),
-                commitLine(b))
+                commitLine(b),
+                historyBlock(section === 'remote' ? 'remote' : 'local', b.name))
 
             return h('div', { style: { ...styles.overlay, padding: '10px 12px' } },
               // 面包屑 + 刷新：定位 = 项目列表 / <id> · Git（负边距让导航条通栏）
@@ -1772,19 +1831,36 @@ window.__ModuleLoader__.load({
                             // 去掉 origin/ 前缀：git switch <name> 会 DWIM 自动建本地跟踪分支
                             const short = r.name.replace(/^[^/]+\//, '')
                             const exists = localAll.some((b) => b.name === short)
-                            return h('div', { key: `remote-${r.name}`, style: { padding: '1px 0' } },
-                              h('button', {
-                                className: 'devctl-git-item',
-                                style: { display: 'flex', alignItems: 'center', gap: 6, padding: '3px 8px', borderRadius: 6, border: 'none', cursor: 'pointer', color: 'inherit', fontSize: 12, width: '100%' },
-                                disabled: isBusy,
-                                onClick: () => requestGitAction('switch', gitPanel.id, short),
-                                title: exists ? t('git.switchTo') + short : `${t('git.trackCreate')} ${short}`,
+                            // 与本地分支行同构：行点击展开提交记录，切换走悬浮按钮
+                            return h('div', {
+                              key: `remote-${r.name}`,
+                              className: 'devctl-branch-row',
+                              style: { padding: '1px 0', cursor: 'pointer' },
+                              title: t('git.historyTip'),
+                              onClick: (e) => { if (e.target.closest('button')) return; toggleBranchLog(gitPanel.id, 'remote', r.name) },
+                            },
+                              h('div', {
+                                // position:relative —— 悬浮操作按钮层的定位锚点
+                                style: { position: 'relative', display: 'flex', alignItems: 'center', gap: 6, padding: '3px 8px', borderRadius: 6 },
                               },
-                                h('span', { style: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', textAlign: 'left' } }, `  ${short}`),
-                                exists ? null : h('span', { style: { ...styles.meta, fontSize: 10, flexShrink: 0 } }, '+track'),
+                                h('span', {
+                                  className: 'devctl-git-item',
+                                  style: { display: 'flex', alignItems: 'center', gap: 6, padding: '2px 4px', borderRadius: 6, border: 'none', color: 'inherit', fontSize: 12, flex: 1, minWidth: 0 },
+                                },
+                                  h('span', { style: { minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, `  ${short}`),
+                                  exists ? null : h('span', { style: { ...styles.meta, fontSize: 10, flexShrink: 0 } }, '+track')),
+                                // 悬浮操作：切换（git switch DWIM：本地没有则建跟踪分支）
+                                h('span', { className: 'devctl-branch-actions' },
+                                  h('button', {
+                                    style: { ...styles.btn, fontSize: 10, padding: '1px 6px' },
+                                    disabled: isBusy || Boolean(gitPanel.cmdBusy),
+                                    title: exists ? t('git.switchTo') + short : `${t('git.trackCreate')} ${short}`,
+                                    onClick: () => requestGitAction('switch', gitPanel.id, short),
+                                  }, gitPanel.cmdBusy === 'switch' ? '…' : t('git.switch'))),
                                 // ↑↓ 徽标统一放最右侧（与本地分支行一致）
                                 baseBadge(r)),
-                              commitLine(r))
+                              commitLine(r),
+                              historyBlock('remote', r.name))
                             }))
                             : null)
                       : null)

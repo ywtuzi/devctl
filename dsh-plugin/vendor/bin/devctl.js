@@ -524,7 +524,7 @@ async function cmdGit(opts, ctx) {
   const sub = opts._[1]
   const id = opts._[2]
   const arg = opts._[3]
-  const { readBranchFast, gitStatusDetail, gitBranches, gitFetch, gitPull, gitSwitch, gitUpdateBranch, gitDeleteBranch, gitMerge, gitMergeAbort, gitCommit, gitPush, gitStage, gitUnstage, parseFetchDeleted, mapLimit } = await import('../src/git.js')
+  const { readBranchFast, gitStatusDetail, gitBranches, gitLog, gitFetch, gitPull, gitSwitch, gitUpdateBranch, gitDeleteBranch, gitMerge, gitMergeAbort, gitCommit, gitPush, gitStage, gitUnstage, parseFetchDeleted, mapLimit } = await import('../src/git.js')
 
   if (sub === 'status') {
     // devctl git status [--json]：全部项目的分支速览（零 spawn 直读）
@@ -542,7 +542,7 @@ async function cmdGit(opts, ctx) {
     return
   }
 
-  if (!id) fail('用法: devctl git <status|branches|files|fetch|pull|switch|update|delete|merge|abort|commit|push> <项目ID> [分支名]')
+  if (!id) fail('用法: devctl git <status|branches|log|files|fetch|pull|switch|update|delete|merge|abort|commit|push> <项目ID> [分支名]')
   const projects = scan(ctx.root, ctx.config)
   const project = requireProject(projects, id)
 
@@ -555,6 +555,16 @@ async function cmdGit(opts, ctx) {
     for (const b of r.local) console.log(`${b.current ? c.green('* ') : '  '}${b.name}${vs(b)}`)
     for (const b of r.remote) console.log(c.dim(`  remotes/${b.name}`) + vs(b))
     if (r.base) console.log(c.dim(`  （a|b = 相对 ${r.base} 落后 a / 超前 b）`))
+    return
+  }
+
+  if (sub === 'log') {
+    // devctl git log <项目ID> <分支名> [-n 20]：分支最近提交（展开记录用，只读）
+    if (!arg) fail('用法: devctl git log <项目ID> <分支名>')
+    const r = await gitLog(project.absPath, arg, opts.n)
+    if (!r.ok) fail(r.error || 'log 失败')
+    if (opts.json) return console.log(JSON.stringify(r, null, 2))
+    for (const cm of r.commits) console.log(`${c.dim(cm.sha)}  ${cm.subject}  ${c.dim(`(${cm.author}, ${cm.when})`)}`)
     return
   }
 
@@ -759,6 +769,7 @@ ${c.bold('devctl')} —— 多仓工作区项目运行器
   ${c.blue('git')} <子命令> [项目] [分支] git 集成：
                      status  全部项目分支速览（零开销直读）
                      branches <项目>        本地/远端分支列表
+                     log <项目> <分支> [-n] 分支最近提交记录（默认 20 条）
                      fetch <项目>           拉取远端（--prune）
                      pull <项目>            拉取并快进（--ff-only，脏工作区会拒绝）
                      switch <项目> <分支>   切换分支

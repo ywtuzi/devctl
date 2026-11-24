@@ -312,6 +312,30 @@ export async function gitBranches(absPath) {
   return { ok: true, base: withBase ? base : null, local, remote }
 }
 
+// 分支提交记录：git log <rev> -n N（格式 短sha\t作者\t相对时间\t主题）。
+// 只在用户点击展开某分支时调用（1 次 spawn），结果由上层缓存，不进热路径
+export async function gitLog(absPath, rev, n = 20) {
+  // rev 安全校验：拒绝选项注入（开头 '-'）与 NUL；数量夹在 [1,100]
+  if (!rev || typeof rev !== 'string' || rev.startsWith('-') || rev.includes('\0')) {
+    return { ok: false, error: 'invalid rev' }
+  }
+  const count = Math.min(Math.max(Number(n) || 20, 1), 100)
+  const r = await git(absPath, ['log', `-n${count}`, '--format=%h%x09%an%x09%ar%x09%s', rev, '--'], 15000)
+  if (!r.ok) return { ok: false, error: r.err }
+  const commits = []
+  for (const line of r.out.split('\n')) {
+    if (!line) continue
+    // 主题可含 \t（极罕见）：前三个固定字段，剩余全归 subject（与 for-each-ref 同容错策略）
+    const parts = line.split('\t')
+    const sha = parts[0]
+    const author = parts[1]
+    const when = parts[2]
+    const subject = parts.slice(3).join('\t')
+    if (sha) commits.push({ sha, author, when, subject })
+  }
+  return { ok: true, commits }
+}
+
 /* ------------------------------ Tier 2：显式操作 ------------------------------ */
 
 export async function gitFetch(absPath, { all = false } = {}) {

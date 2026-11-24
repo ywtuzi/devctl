@@ -164,6 +164,8 @@ async function loadMods(cli) {
 
 let projectsCache = null
 let gitDetailCache = null
+// 分支提交记录缓存：key = `<projectId>|<branch>`，5 分钟 TTL（只读事实，可短存）
+const gitLogCache = new Map()
 
 const toWire = (p) => ({
   id: p.id,
@@ -632,6 +634,34 @@ export function apply(ctx, config) {
         }
       }
 
+      if (action === 'git-log' && method === 'GET') {
+        // 分支提交记录：点击展开某分支行才发生（1 次 spawn，~几百 ms）。
+        // 5 分钟缓存——log 是只读事实，短时间重复展开不重复 spawn
+        const id = url.searchParams.get('id')
+        const branch = url.searchParams.get('branch')
+        const n = Math.min(Math.max(Number(url.searchParams.get('n')) || 20, 1), 100)
+        if (!id || !/^[A-Za-z0-9_./-]+$/.test(id)) return send(res, 400, { error: '非法 id' })
+        if (!branch || branch.length > 200 || branch.includes('\0') || branch.startsWith('-') || !/^[A-Za-z0-9_./-]+$/.test(branch)) {
+          return send(res, 400, { error: '非法 branch' })
+        }
+        const key = `${id}|${branch}`
+        const hit = gitLogCache.get(key)
+        if (hit && Date.now() - hit.at < 300000) return send(res, 200, hit.value)
+        const { projects } = await getScan(root, cli)
+        const project = projects.find((p) => p.id === id)
+        if (!project) return send(res, 404, { error: `项目不存在: ${id}` })
+        try {
+          const { gitMod } = await loadMods(cli)
+          const r = await gitMod.gitLog(project.absPath, branch, n)
+          if (!r.ok) return send(res, 500, { error: r.error })
+          const value = { id, branch, commits: r.commits }
+          gitLogCache.set(key, { at: Date.now(), value })
+          return send(res, 200, value)
+        } catch (e) {
+          return send(res, 500, { error: String((e && e.message) || e) })
+        }
+      }
+
       if (action === 'git-diff' && method === 'GET') {
         // 单文件 unified diff：点击变更/待提交文件才发生（~1s spawn，不进轮询）
         const id = url.searchParams.get('id')
@@ -757,6 +787,7 @@ export function apply(ctx, config) {
             ? await gitMod.gitStage(project.absPath, paths)
             : await gitMod.gitUnstage(project.absPath, paths)
           gitDetailCache = null
+          gitLogCache.clear()
           if (!r.ok) return send(res, 200, { ok: false, error: r.err || `${op} 失败` })
           return send(res, 200, { ok: true, staged: paths.length })
         }
@@ -769,6 +800,7 @@ export function apply(ctx, config) {
         args.push('--json')
         const data = await runCli(cli, root, args, 300000)
         gitDetailCache = null
+        gitLogCache.clear()
         projectsCache = null
         return send(res, 200, data)
       }
