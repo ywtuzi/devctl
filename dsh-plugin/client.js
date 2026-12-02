@@ -102,6 +102,16 @@ window.__ModuleLoader__.load({
 .devctl-file-row:hover { background: var(--dsw-alias-bg-layer-2); }
 .devctl-file-row.is-conflict { background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 10%, transparent); }
 .devctl-file-row.is-conflict:hover { background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 16%, transparent); }
+/* 变更目录行：与文件行同款 hover 反馈 */
+.devctl-dir-row { outline: none; cursor: pointer; user-select: none; }
+.devctl-dir-row:hover { background: var(--dsw-alias-bg-layer-2); }
+/* 变更行尾的 +/− 单行暂存按钮：占位常在（行数列不跳动），默认淡化，
+   行悬浮 / 键盘聚焦该行才完全显现；触屏设备无 hover，常显 */
+.devctl-row-action { opacity: .4; transition: opacity .12s ease; }
+.devctl-file-row:hover .devctl-row-action,
+.devctl-dir-row:hover .devctl-row-action,
+.devctl-row-action:focus-visible { opacity: 1; }
+@media (hover: none) { .devctl-row-action { opacity: 1; } }
 .devctl-git-item.is-current { color: var(--dsw-alias-brand-primary); font-weight: 600; background: color-mix(in srgb, var(--dsw-alias-brand-primary) 8%, transparent); border-radius: 6px; }
 /* 分支行操作按钮：默认隐藏，悬浮/聚焦该行才出现（键盘可达性用 :focus-within） */
 /* 分支行操作按钮：绝对定位悬浮层（悬浮时覆盖行尾徽标，底色+阴影保证可读），
@@ -223,6 +233,7 @@ window.__ModuleLoader__.load({
           'git.confirm.switch': '确认切换分支？',
           'git.confirm.update': '确认快进该分支？',
           'git.confirm.delete': '确认删除本地分支？',
+          'git.delete': '删除',
           'git.deleteTip': '删除本地分支（仅已合并）',
           'git.deleteHint': '未合并的分支会被 git 拒绝；删除后可从远端重新拉取',
           'git.current': '当前',
@@ -276,7 +287,7 @@ window.__ModuleLoader__.load({
           'git.diffEmpty': '没有差异内容',
           'git.openFull': '完整文件',
           'git.openFullTip': '在右侧边栏以文件预览打开完整内容',
-          'git.legend': '+ 新增（已暂存的新文件）\n~ 修改（内容有改动）\n- 删除\n→ 重命名（悬浮看旧路径）\n? 未跟踪的新文件\n⚠ 合并冲突未解决\n\n目录后的数字 = 该目录下的变更文件总数',
+          'git.legend': 'M 修改（内容有改动）\nA 新增\nD 删除\nR 重命名（悬浮看旧路径）\nC 复制\nU 未跟踪的新文件\n! 合并冲突未解决\n\n+绿 −红 = 新增 / 删除行数（目录行为其下所有文件的合计）\n行尾 +/− = 加入 / 移出待提交区（文件行悬浮出现，目录行整目录生效）',
           'git.stageTip': '加入待提交区（git add）',
           'git.unstageTip': '移出待提交区（git reset HEAD，不动文件内容）',
           'git.stageConflictTip': '标记冲突已解决并加入待提交区（git add）',
@@ -364,6 +375,7 @@ window.__ModuleLoader__.load({
           'git.confirm.switch': 'Switch branch?',
           'git.confirm.update': 'Fast-forward this branch?',
           'git.confirm.delete': 'Delete this local branch?',
+          'git.delete': 'Delete',
           'git.deleteTip': 'Delete local branch (merged only)',
           'git.deleteHint': 'unmerged branches are rejected by git; you can re-fetch from remote',
           'git.current': 'current',
@@ -417,7 +429,7 @@ window.__ModuleLoader__.load({
           'git.diffEmpty': 'no differences',
           'git.openFull': 'Full file',
           'git.openFullTip': 'open the full file in the sidebar preview',
-          'git.legend': '+ added (staged new file)\n~ modified\n- deleted\n→ renamed (hover for old path)\n? untracked new file\n⚠ unresolved merge conflict\n\nthe number after a folder = changed files under it',
+          'git.legend': 'M modified\nA added\nD deleted\nR renamed (hover for old path)\nC copied\nU untracked new file\n! unresolved merge conflict\n\ngreen +/red − = lines added/deleted (folder rows total their files)\nrow-end +/− = stage / unstage (file rows on hover; folder rows apply to the whole folder)',
           'git.stageTip': 'stage this file (git add)',
           'git.unstageTip': 'unstage (git reset HEAD; file content untouched)',
           'git.stageConflictTip': 'mark conflict resolved and stage (git add)',
@@ -1270,6 +1282,9 @@ window.__ModuleLoader__.load({
             const allFiles = st && st.ok && st.files ? st.files : []
             const stagedFiles = allFiles.filter((f) => f.staged)
             const unstagedFiles = allFiles.filter((f) => !f.staged)
+            // hero 徽标口径 = 下方变更树口径：files 清单总数（含未跟踪），不再用 dirty（staged+modified，不含未跟踪），
+            // 否则顶部 ±15 和树里 16 变更文件 两个数字打架
+            const changedN = st && st.ok ? allFiles.length : dirty
             const fileMark = { added: '+', deleted: '-', modified: '~', renamed: '→', copied: '⧉', conflict: '⚠', untracked: '?' }
             const fileColor = {
               added: 'var(--dsw-alias-state-success-primary)',
@@ -1317,14 +1332,49 @@ window.__ModuleLoader__.load({
               return { n, add, del, has }
             }
 
+            // 状态字母（VSCode SCM 式；树内每行与顶部徽标共用同一套）：与文件类型图标解耦——
+            // 图标管"这是什么文件"，字母管"git 眼里它怎么了"，二者不再互相顶掉
+            const STATE_LETTER = { added: 'A', deleted: 'D', modified: 'M', renamed: 'R', copied: 'C', conflict: '!', untracked: 'U' }
+            // 行数列：+N 绿 / −M 红，固定列宽 + 等宽数字；目录行与文件行共用 → 纵向严格对齐
+            const NUM_W = 26
+            const statCell = (add, del, tip) =>
+              h('span', { style: { display: 'inline-flex', flexShrink: 0, gap: 5, fontSize: 10, fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' }, title: tip },
+                h('span', { style: { minWidth: NUM_W, textAlign: 'right', color: 'var(--dsw-alias-state-success-primary)' } }, `+${add}`),
+                h('span', { style: { minWidth: NUM_W, textAlign: 'right', color: 'var(--dsw-alias-state-error-primary)' } }, `−${del}`))
+            // 无行数可用（二进制 / 目录无 numstat / 空占位）时的同宽格子，保证操作按钮列不左右跳
+            const statBlank = (text, tip) =>
+              h('span', { style: { flexShrink: 0, minWidth: NUM_W * 2 + 5, textAlign: 'right', ...styles.meta, fontSize: 10, fontVariantNumeric: 'tabular-nums' }, title: tip }, text)
+            // 行尾 +/−：文件行单文件；目录行整目录（子树全部路径一次交给 git add / reset）。
+            // side 由调用方传入（本函数定义在 treeRows 外层，拿不到它的 side 参数）
+            const actionBtn = (side, paths, n, conflict) =>
+              h('button', {
+                className: 'devctl-row-action',
+                style: {
+                  ...styles.btn, ...styles.btnGhost, width: 22, height: 20, flexShrink: 0,
+                  display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
+                  fontSize: 15, fontWeight: 600, lineHeight: 1, padding: 0, borderRadius: 5,
+                },
+                disabled: isBusy || Boolean(gitPanel.cmdBusy),
+                title: side === 'staged'
+                  ? `${t('git.unstageTip')}${n > 1 ? `（${n} 个文件）` : ''}`
+                  : `${conflict ? t('git.stageConflictTip') : t('git.stageTip')}${n > 1 ? `（${n} 个文件）` : ''}`,
+                onClick: (e) => { e.stopPropagation(); stageAction(side === 'staged' ? 'unstage' : 'stage', paths) },
+              }, gitPanel.cmdBusy && (side === 'staged' ? 'unstage' : 'stage') ? '…' : side === 'staged' ? '−' : '+')
+
             // 树 → 行数组（目录行可折叠 + 整目录暂存/取消；文件行带 暂存/取消暂存 按钮）
+            // 每行统一四列：[折叠箭头/图标 + 名称(flex)] [状态字母 14px] [+N −M 固定宽] [+/− 22px]
             const collectPaths = (node) => [
               ...node.files.map((f) => f.path),
               ...[...node.dirs.values()].flatMap(collectPaths),
             ]
             const treeRows = (node, dirPath, depth, side) => {
               const rows = []
-              for (const [seg, d0] of [...node.dirs.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+              const rowStyle = (pad) => ({
+                display: 'flex', alignItems: 'center', gap: 4,
+                padding: '1px 4px 1px ' + pad + 'px',
+                fontSize: 11, lineHeight: '20px', whiteSpace: 'nowrap', borderRadius: 4,
+              })
+              for (const [seg, d0] of [...node.dirs.entries()].sort((x, y) => x[0].localeCompare(y[0]))) {
                 // 单链目录压缩（VSCode 式）：无文件且只有一个子目录时合并显示
                 //   src/pages/userCenter/（一行），而不是 src/ → pages/ → userCenter/ 三层空壳
                 let label = seg
@@ -1339,111 +1389,71 @@ window.__ModuleLoader__.load({
                 const collapsed = gitCollapsedDirs.has(key)
                 // 目录聚合：优先 +N −M 行数（numstat 汇总），无统计时退回文件数
                 const agg = countTree(d, side)
+                const n = agg.n
                 rows.push(h('div', {
                   key: `d-${key}`,
-                  style: { display: 'flex', alignItems: 'center', gap: 4, padding: '1px 0 1px ' + (depth * 12) + 'px', fontSize: 11, cursor: 'pointer', userSelect: 'none' },
+                  className: 'devctl-dir-row',
+                  style: rowStyle(depth * 12),
                   title: key,
                   onClick: () => setGitCollapsedDirs((s) => {
-                    const n = new Set(s)
-                    if (n.has(key)) n.delete(key); else n.add(key)
-                    return n
+                    const m = new Set(s)
+                    if (m.has(key)) m.delete(key); else m.add(key)
+                    return m
                   }),
                 },
-                  h('span', { style: { width: '1em', flexShrink: 0, color: 'var(--dsw-alias-label-secondary)' } }, collapsed ? '▸' : '▾'),
-                  h('span', { style: { color: 'var(--dsw-alias-label-secondary)', fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, `${label}/`),
+                  h('span', { style: { width: '1em', flexShrink: 0, color: 'var(--dsw-alias-label-secondary)', fontSize: 10 } }, collapsed ? '▸' : '▾'),
+                  h('span', { style: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', color: 'var(--dsw-alias-label-primary)', fontWeight: 600, opacity: 0.8 } }, `${label}/`),
+                  // 状态字母列留空占位，让目录行与文件行的行数列对齐
+                  h('span', { style: { width: 14, flexShrink: 0 } }),
                   agg.has
-                    ? h('span', { style: { fontSize: 10, flexShrink: 0 }, title: `${agg.n} 个变更文件 · 新增 ${agg.add} 行 / 删除 ${agg.del} 行` },
-                        h('span', { style: { color: 'var(--dsw-alias-state-success-primary)' } }, `+${agg.add}`),
-                        ' ',
-                        h('span', { style: { color: 'var(--dsw-alias-state-error-primary)' } }, `−${agg.del}`))
-                    : h('span', { style: { ...styles.meta, fontSize: 10 }, title: '该目录下的变更文件总数' }, String(agg.n)),
-                  // 整目录暂存/取消（子树全部文件一次提交给 git add / reset）
-                  h('button', {
-                    style: {
-                      ...styles.btn, ...styles.btnGhost, marginLeft: 'auto', flexShrink: 0,
-                      width: 26, height: 24, display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
-                      fontSize: 16, fontWeight: 600, padding: 0, borderRadius: 5,
-                    },
-                    disabled: isBusy || Boolean(gitPanel.cmdBusy),
-                    title: side === 'staged'
-                      ? `${t('git.unstageAll')}（${agg.n} 个文件）`
-                      : `${t('git.stageAll')}（${agg.n} 个文件）`,
-                    onClick: (e) => {
-                      e.stopPropagation()
-                      stageAction(side === 'staged' ? 'unstage' : 'stage', collectPaths(d))
-                    },
-                  }, gitPanel.cmdBusy && (side === 'staged' ? 'unstage' : 'stage') ? '…' : side === 'staged' ? '−' : '+')))
+                    ? statCell(agg.add, agg.del, `${n} 个变更文件 · 新增 ${agg.add} 行 / 删除 ${agg.del} 行`)
+                    : statBlank(String(n), '该目录下的变更文件总数'),
+                  actionBtn(side, collectPaths(d), n, false)))
                 if (!collapsed) rows.push(...treeRows(d, key, depth + 1, side))
               }
-              for (const f of node.files.slice().sort((a, b) => a.path.localeCompare(b.path))) {
+              for (const f of node.files.slice().sort((x, y) => x.path.localeCompare(y.path))) {
                 const name = f.path.split('/').pop()
                 const color = fileColor[f.state] || 'var(--dsw-alias-label-secondary)'
                 // 整行可点：点击 = 查看该文件修改前后对比（读操作，安全默认）；
                 // 暂存/取消用 +/− 按钮（单文件）或整目录/全部批量
+                const s = statOf(side, f.path)
                 rows.push(h('div', {
                   key: `f-${side}-${f.path}-${f.state}`,
                   title: f.orig ? `${f.orig} -> ${f.path}` : f.path,
                   className: `devctl-file-row${f.state === 'conflict' ? ' is-conflict' : ''}`,
-                  style: {
-                    display: 'flex', alignItems: 'center', gap: 4,
-                    padding: '2px 4px 2px ' + (depth * 12 + 6) + 'px',
-                    fontSize: 11, lineHeight: '20px', whiteSpace: 'nowrap',
-                    borderRadius: 4,
-                  },
+                  style: rowStyle(depth * 12 + 6),
                   onClick: () => openGitDiff(gitPanel.id, f, side),
                 },
-                  // 文件类型图标（内置 primitives，与工作区文件面板同款）；不可用时回退状态字符
-                  h('span', { style: { width: '1.2em', flexShrink: 0, display: 'inline-flex', alignItems: 'center', color } },
+                  // 文件类型图标（内置 primitives，与工作区文件面板同款），状态交给右侧字母列；
+                  // 图标不可用时退回状态字符（此时用状态色着色）
+                  h('span', { style: { width: 16, flexShrink: 0, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', color: FileTypeIcon ? 'var(--dsw-alias-label-secondary)' : color } },
                     fileTypeIcon(name) || fileMark[f.state] || '·'),
                   h('span', { style: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', color: f.state === 'conflict' || f.state === 'deleted' ? color : 'inherit' } }, name),
-                  // 行数统计（numstat，来自 git-detail 同批数据）：+N 绿 / −M 红；二进制/无数据显示 -
-                  (() => {
-                    const s = statOf(side, f.path)
-                    if (!s) return null
-                    return h('span', {
-                      style: { flexShrink: 0, fontSize: 10, whiteSpace: 'nowrap', opacity: 0.85 },
-                      title: `新增 ${s.add ?? '?'} 行 / 删除 ${s.del ?? '?'} 行`,
-                    },
-                      s.add == null && s.del == null
-                        ? h('span', { style: { ...styles.meta } }, 'bin')
-                        : h('span', null,
-                            h('span', { style: { color: 'var(--dsw-alias-state-success-primary)' } }, `+${s.add || 0}`),
-                            ' ',
-                            h('span', { style: { color: 'var(--dsw-alias-state-error-primary)' } }, `−${s.del || 0}`)))
-                  })(),
-                  side === 'staged'
-                    ? h('button', {
-                        style: {
-                          ...styles.btn, ...styles.btnGhost,
-                          width: 26, height: 26, flexShrink: 0,
-                          display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
-                          fontSize: 16, fontWeight: 600, padding: 0, borderRadius: 5,
-                        },
-                        disabled: isBusy || Boolean(gitPanel.cmdBusy),
-                        title: t('git.unstageTip'),
-                        onClick: (e) => { e.stopPropagation(); stageAction('unstage', [f.path]) },
-                      }, '−')
-                    : h('button', {
-                        style: {
-                          ...styles.btn, ...styles.btnGhost,
-                          width: 26, height: 26, flexShrink: 0,
-                          display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
-                          fontSize: 16, fontWeight: 600, padding: 0, borderRadius: 5,
-                        },
-                        disabled: isBusy || Boolean(gitPanel.cmdBusy),
-                        title: f.state === 'conflict' ? t('git.stageConflictTip') : t('git.stageTip'),
-                        onClick: (e) => { e.stopPropagation(); stageAction('stage', [f.path]) },
-                      }, '+')))
+                  // 状态字母列：M/A/D/R/C/U/!（与顶部徽标、ⓘ 图例同一套）
+                  h('span', {
+                    style: { width: 14, flexShrink: 0, textAlign: 'center', fontSize: 10, fontWeight: 700, color, fontFamily: 'ui-monospace, Consolas, monospace' },
+                    title: t('git.f.' + f.state),
+                  }, STATE_LETTER[f.state] || '?'),
+                  // 行数统计（numstat，来自 git-detail 同批数据）；二进制/无数据走同宽占位
+                  !s
+                    ? statBlank('', '')
+                    : s.add == null && s.del == null
+                      ? statBlank('bin', '二进制文件，无行数统计')
+                      : statCell(s.add || 0, s.del || 0, `新增 ${s.add ?? '?'} 行 / 删除 ${s.del ?? '?'} 行`),
+                  actionBtn(side, [f.path], 1, f.state === 'conflict')))
               }
               return rows
             }
 
-            // 组头：待提交（绿点标记）/ 变更。两组同住一个树容器（见下方用法）
+            // 组头：待提交（绿点）/ 变更（琥珀点，= 待办）。两组同构，同住一个树容器（见下方用法）
             const groupHead = (titleKey, files, side, bulkOp, bulkLabel) =>
               h('div', { key: `gh-${side}`, style: styles.zoneHead },
-                side === 'staged'
-                  ? h('span', { style: { width: 6, height: 6, borderRadius: 999, background: 'var(--dsw-alias-state-success-primary)', flexShrink: 0 } })
-                  : null,
+                h('span', {
+                  style: {
+                    width: 6, height: 6, borderRadius: 999, flexShrink: 0,
+                    background: side === 'staged' ? 'var(--dsw-alias-state-success-primary)' : 'var(--dsw-alias-state-warn-primary)',
+                  },
+                }),
                 h('span', { style: { fontSize: 11, fontWeight: 600, color: 'var(--dsw-alias-label-secondary)', letterSpacing: 0.3 } }, t(titleKey)),
                 h('span', { style: styles.groupCount }, String(files.length)),
                 bulkOp
@@ -1648,9 +1658,9 @@ window.__ModuleLoader__.load({
                       h('b', { style: { fontSize: 13 } }, `⎇ ${curBranch}`),
                       ahead != null && ahead > 0 ? badge(`↑${ahead}`, 'var(--dsw-alias-state-success-primary)', t('git.aheadTip')) : null,
                       behind != null && behind > 0 ? badge(`↓${behind}`, 'var(--dsw-alias-state-warn-primary)', t('git.behindTip')) : null,
-                      dirty != null && dirty > 0
-                        ? badge(`±${dirty}`, 'var(--dsw-alias-state-warn-primary)', t('git.dirty'))
-                        : dirty === 0 ? badge('✓', 'var(--dsw-alias-state-success-primary)', t('git.clean')) : null),
+                      changedN != null && changedN > 0
+                        ? badge(`±${changedN}`, 'var(--dsw-alias-state-warn-primary)', `${changedN} ${t('git.files')}`)
+                        : changedN === 0 ? badge('✓', 'var(--dsw-alias-state-success-primary)', t('git.clean')) : null),
                     h('div', { style: styles.meta },
                       [st && st.ok ? st.upstream || t('git.noUpstream') : null,
                        st && st.ok && st.untracked ? `${st.untracked} ${t('git.untracked')}` : null,
@@ -1693,69 +1703,70 @@ window.__ModuleLoader__.load({
                   }, t('git.abort')))
                 : null,
 
-              // 变更文件徽标行：+新增 ~修改 -删除 →重命名 ?未跟踪 ⚠冲突（数据来自同一条 status，零额外请求）
-              // 清单默认展开（本地有修改直接可见）；点徽标收起/再展开
+              // 变更概览行：[▾ 16 变更文件] 折叠开关 + 状态徽标（字母与树内同一套，纯指示不可点）+ ⓘ 图例。
+              // 开关只有这一个：旧版"点任意徽标都整树折叠"有歧义；徽标数据仍来自同一条 status，零额外请求
               st && st.ok && st.files && st.files.length
-                ? h('div', { style: { display: 'flex', alignItems: 'center', gap: 4, flexWrap: 'wrap', margin: '4px 0' } },
-                    (() => {
-                      const fc = st.fileCounts || {}
-                      const cnt = { conflict: fc.conflict || 0, added: fc.added || 0, modified: fc.modified || 0, deleted: fc.deleted || 0, renamed: (fc.renamed || 0) + (fc.copied || 0), untracked: st.untracked || 0 }
-                      const chipDefs = [
-                        ['conflict', `⚠ ${t('git.f.conflict')} ${cnt.conflict}`, 'var(--dsw-alias-state-error-primary)'],
-                        ['added', `+${t('git.f.added')} ${cnt.added}`, 'var(--dsw-alias-state-success-primary)'],
-                        ['modified', `~${t('git.f.modified')} ${cnt.modified}`, 'var(--dsw-alias-state-warn-primary)'],
-                        ['deleted', `-${t('git.f.deleted')} ${cnt.deleted}`, 'var(--dsw-alias-state-error-primary)'],
-                        ['renamed', `→${t('git.f.renamed')} ${cnt.renamed}`, 'var(--dsw-alias-label-secondary)'],
-                        ['untracked', `?${t('git.f.untracked')} ${cnt.untracked}`, 'var(--dsw-alias-label-secondary)'],
-                      ].filter(([k]) => cnt[k] > 0)
-                      return [
-                        ...chipDefs.map(([k, text, color]) =>
-                          h('button', {
-                            key: k,
-                            style: {
-                              display: 'inline-flex', padding: '1px 7px', borderRadius: 999, fontSize: 10, fontWeight: 600,
-                              border: 'none', cursor: 'pointer',
-                              background: showFiles ? 'var(--dsw-alias-bg-layer-active, rgba(128,128,128,.18))' : 'var(--dsw-alias-bg-layer-2)',
-                              color,
-                            },
-                            title: t('git.filesHint'),
-                            onClick: () => setGitShowFiles(!showFiles),
-                          }, text),
-                        ),
-                        showFiles
-                          ? h('span', { key: 'more', style: { ...styles.meta, fontSize: 10 } },
-                              `${st.files.length}${st.filesTruncated ? '+' : ''} ${t('git.files')}`)
-                          : null,
-                      ]
-                    })(),
-                    // 状态图例：悬浮显示完整对照表（含目录计数说明），零渲染开销
-                    h('button', {
-                      style: {
-                        ...styles.btn, ...styles.btnGhost, padding: '1px 6px', fontSize: 10, marginLeft: 'auto',
+                ? h('div', { style: { margin: '6px 0 2px' } },
+                    h('div', { style: { display: 'flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' } },
+                      h('button', {
+                        className: 'devctl-files-toggle',
+                        style: { ...styles.btn, ...styles.btnGhost, display: 'inline-flex', alignItems: 'center', gap: 4, padding: '1px 8px 1px 6px', fontSize: 10, fontWeight: 600, borderRadius: 999, color: 'var(--dsw-alias-label-primary)' },
+                        title: t('git.filesHint'),
+                        'aria-expanded': showFiles,
+                        onClick: () => setGitShowFiles(!showFiles),
                       },
-                      title: t('git.legend'),
-                      tabIndex: -1,
-                    }, 'ⓘ'),
-                    // 变更树（单一容器，默认展开）：根级分组 = 待提交(绿点) / 变更，
-                    // 组内目录链压缩；整个容器统一滚动（单一主滚动原则）
+                        h('span', { style: { fontSize: 9, color: 'var(--dsw-alias-label-secondary)' } }, showFiles ? '▾' : '▸'),
+                        `${st.files.length}${st.filesTruncated ? '+' : ''} ${t('git.files')}`),
+                      (() => {
+                        const fc = st.fileCounts || {}
+                        const cnt = { conflict: fc.conflict || 0, added: fc.added || 0, modified: fc.modified || 0, deleted: fc.deleted || 0, renamed: (fc.renamed || 0) + (fc.copied || 0), untracked: st.untracked || 0 }
+                        return [
+                          ['conflict', 'var(--dsw-alias-state-error-primary)'],
+                          ['added', 'var(--dsw-alias-state-success-primary)'],
+                          ['modified', 'var(--dsw-alias-state-warn-primary)'],
+                          ['deleted', 'var(--dsw-alias-state-error-primary)'],
+                          ['renamed', 'var(--dsw-alias-label-secondary)'],
+                          ['untracked', 'var(--dsw-alias-label-secondary)'],
+                        ]
+                          .filter(([k]) => cnt[k] > 0)
+                          .map(([k, color]) =>
+                            h('span', {
+                              key: k,
+                              style: {
+                                display: 'inline-flex', alignItems: 'center', gap: 4, padding: '0 7px 0 5px', borderRadius: 999,
+                                fontSize: 10, fontWeight: 600, lineHeight: '16px', color,
+                                background: `color-mix(in srgb, ${color} 10%, transparent)`,
+                                border: `1px solid color-mix(in srgb, ${color} 30%, transparent)`,
+                              },
+                              title: t('git.f.' + k),
+                            },
+                              h('span', { style: { fontFamily: 'ui-monospace, Consolas, monospace', fontWeight: 700 } }, STATE_LETTER[k] || '?'),
+                              `${t('git.f.' + k)} ${cnt[k]}`))
+                      })(),
+                      // 状态图例：悬浮显示完整对照表（含目录计数说明），零渲染开销
+                      h('button', {
+                        style: { ...styles.btn, ...styles.btnGhost, padding: '1px 6px', fontSize: 10, marginLeft: 'auto' },
+                        title: t('git.legend'), tabIndex: -1,
+                      }, 'ⓘ')),
+                    // 变更树（单一容器，默认展开）：根级分组 = 待提交(绿点) / 变更(琥珀点)，
+                    // 组内目录链压缩；不设 maxHeight/内滚：树随内容自然增高，由面板整页滚动（单一主滚动容器）
                     showFiles
                       ? h('div', {
                           key: 'files',
                           className: 'devctl-expand-in',
-                          // width:100% —— 它是徽标行(flex-wrap)的子元素，必须整宽才换行独占。
-                          // 不设 maxHeight/内滚：树随内容自然增高，由面板整页滚动（单一主滚动容器）
-                          style: { ...styles.zone, width: '100%' },
+                          style: { ...styles.zone, width: '100%', marginTop: 4 },
                         },
                           stagedFiles.length
                             ? [
-                                groupHead('git.staged', stagedFiles, 'staged', stagedFiles.length ? 'unstage' : null, `− ${t('git.unstageAll')}`),
-                                h('div', { key: 'gb-staged', style: { ...styles.zoneBody, maxHeight: 'none', borderBottom: 'none' } },
+                                groupHead('git.staged', stagedFiles, 'staged', 'unstage', `− ${t('git.unstageAll')}`),
+                                // 两组相邻时在「待提交」组体底部画分隔线，与下一组的组头区分开
+                                h('div', { key: 'gb-staged', style: { ...styles.zoneBody, maxHeight: 'none', borderBottom: unstagedFiles.length ? '1px solid var(--dsw-alias-border-l1)' : 'none' } },
                                   treeRows(buildTree(stagedFiles), '', 0, 'staged')),
                               ]
                             : null,
                           unstagedFiles.length
                             ? [
-                                groupHead('git.unstaged', unstagedFiles, 'unstaged', unstagedFiles.length ? 'stage' : null, `＋ ${t('git.stageAll')}`),
+                                groupHead('git.unstaged', unstagedFiles, 'unstaged', 'stage', `＋ ${t('git.stageAll')}`),
                                 h('div', { key: 'gb-unstaged', style: { ...styles.zoneBody, maxHeight: 'none', borderBottom: 'none' } },
                                   treeRows(buildTree(unstagedFiles), '', 0, 'unstaged')),
                               ]
