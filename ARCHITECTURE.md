@@ -228,6 +228,23 @@ export function detect(dir) {
 DSH 的插件安装（`pnpm add`）只会拿到插件目录本身、按 `files` 打包，
 所以 `vendor/` 只能作为**发布产物**存在，不能作为仓库里的第二份源码。
 
+### 如果以后要拆成两个 git 仓库
+
+插件已经不再引用核心的内部路径，搬走只需要三步：
+
+```bash
+# 1) 把 dsh-plugin/ 的历史抽成一个独立分支（保留提交记录）
+git subtree split --prefix=dsh-plugin -b plugin-only
+# 2) 在新仓库里拉这个分支，然后把两边各自开发
+git push <新仓库> plugin-only:main
+# 3) 插件侧指定核心位置（或把 devctl 发布成 npm 包，走「已安装依赖」那条候选）
+#    cordis.patch.yml: config.corePath: '<devctl 仓库根>'
+```
+
+拆出去之后：核心按 npm 包发版（`devctl@x.y.z`），插件用
+`peerDependencies.devctl: ^x.y.z` 声明兼容范围；两边版本不必同步，
+只要核心的 `API_VERSION` 不变。
+
 ## 运行态目录
 
 ```
