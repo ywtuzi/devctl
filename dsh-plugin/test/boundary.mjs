@@ -25,9 +25,12 @@ for (const spec of specifiers) {
 }
 
 // 2) 不允许访问核心内部路径 / 仓库布局
-for (const forbidden of ['../src', '../bin', 'vendor/', '\.devctl/']) {
+// 例外：`.devctl` 目录会被当作「工作区标记」探测（只 existsSync，不拼状态文件路径；
+// 运行记录 / 日志一律走核心的 readStatus / readLog）。
+for (const forbidden of ['../src', '../bin', 'vendor/']) {
   assert.ok(!index.includes(forbidden), `插件不应再引用核心内部路径: ${forbidden}`)
 }
+assert.ok(!/\.devctl['"`]?\s*,?\s*['"]runs['"]/.test(index), '插件不应自己拼 .devctl/runs 路径')
 
 // 3) 不允许复制核心职责（这几种是实现里出现过的历史包袱）
 const forbiddenFunctions = ['function readStatus', 'function readLog', 'function toWire', 'function summarize', 'function isAlive']
