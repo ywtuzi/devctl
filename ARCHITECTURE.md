@@ -216,15 +216,18 @@ export function detect(dir) {
 
 ### 核心（@ywtuzi/devctl）
 
-作为 npm 包发布（`package.json` 的 `files` 只含 `bin/`、`src/`、文档与配置模板）。
-宿主可以 `import 'devctl'` 拿到 `src/api.js`。
+发布目标是 npm 包（`package.json` 的 `files` 只含 `bin/`、`src/`、文档与配置模板）。
+宿主发布后可以 `import '@ywtuzi/devctl'` 拿到 `src/api.js`。
+
+> 当前 `0.3.0` 已打 Git tag 并通过发布 dry-run，但尚未发布到 npm registry。
+> 在此之前使用 Git 签出、`npm link` 或插件 bundle 的 `vendor/`。
 
 ### 插件（dsh-devctl-panel）
 
 | 场景 | 做法 |
 |---|---|
 | 开发态（同仓） | `dsh plugin --profile <p> add "link:<repo>/dsh-plugin"`；插件按「同仓签出」找到核心 |
-| 独立安装 | 让插件能找到核心：安装 `@ywtuzi/devctl` npm 包，或在 patch 里写 `corePath` / `cliPath` |
+| 独立安装 | npm 发布后安装 `@ywtuzi/devctl`；当前用同仓签出、bundle `vendor/`，或在 patch 里写 `corePath` / `cliPath` |
 | 发布到市场 | `npm run plugin:bundle` → `dist/dsh-plugin`（内含 `vendor/` 核心副本），把这个目录发布/安装 |
 
 DSH 的插件安装（`pnpm add`）只会拿到插件目录本身、按 `files` 打包，
@@ -239,7 +242,7 @@ DSH 的插件安装（`pnpm add`）只会拿到插件目录本身、按 `files` 
 git subtree split --prefix=dsh-plugin -b plugin-only
 # 2) 在新仓库里拉这个分支，然后把两边各自开发
 git push <新仓库> plugin-only:main
-# 3) 插件侧指定核心位置（或把 devctl 发布成 npm 包，走「已安装依赖」那条候选）
+# 3) 插件侧指定核心位置（或以后发布 npm 包，走「已安装依赖」那条候选）
 #    cordis.patch.yml: config.corePath: '<devctl 仓库根>'
 ```
 

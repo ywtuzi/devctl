@@ -28,6 +28,9 @@ DeepSeek Harness（DSH）的悬浮面板插件，是 [devctl](../README.md) 的 
 `src/api.js`（`API_VERSION` 版本化）。仓库里也**不带核心源码副本**——
 `scripts/build-plugin-bundle.mjs` 在发布时才把核心复制进 `vendor/`。
 
+> 当前插件 `2.1.0` 已打 tag 并生成 bundle artifact；核心 `@ywtuzi/devctl 0.3.0`
+> **尚未发布到 npm**。因此当前优先使用方式 1（同仓 link）或方式 3（bundle）。
+
 `dsh-plugin/test/boundary.mjs` 会检查这条边界：插件只能 `import './core.js'` 与
 `node:` 内置模块，不许 `../src/*`，也不许自己实现 `readStatus` / `readLog` /
 `toWireProject` / `summarize` / 构建锁。
@@ -119,9 +122,10 @@ dsh plugin --profile <profile> add "link:<本仓库绝对路径>/dsh-plugin"
         corePath: '<devctl 仓库根绝对路径>'
 ```
 
-### 方式 2：核心已作为 npm 包安装
+### 方式 2：核心发布到 npm 后安装
 
-如果 `devctl` 已发布并被安装进 profile 的依赖树，插件第 4 步会自动解析到它，无需配置。
+当前核心尚未发布到 npm。以后 `@ywtuzi/devctl` 发布并安装进 profile 的依赖树后，
+插件第 4 步会自动解析到它，无需配置。
 
 ### 方式 3：独立分发包（插件市场 / git 子目录）
 

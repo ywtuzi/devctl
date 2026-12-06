@@ -3,6 +3,13 @@
 > 基线：`@ywtuzi/devctl 0.3.0`（API v1）+ `dsh-devctl-panel 2.1.0`（2026-12）。
 > 两个项目独立发版；插件只承诺核心的 `API_VERSION`。
 
+## 当前发布状态
+
+- `main` 已包含 P0 硬化，`devctl-v0.3.0` / `dsh-devctl-panel-v2.1.0` tag 已推送。
+- Windows、Ubuntu、main、两个 tag 的 CI 均通过；tag 已产出插件 bundle 与 release notes artifact。
+- `@ywtuzi/devctl` 的 npm publish dry-run 已通过，但当前维护者没有 npm 账号，尚未正式发布。
+- 在 npm 发布前，安装入口是同仓签出、`npm link` 或插件 bundle；不要向用户提供不存在的 `npm install` 命令。
+
 ## 排序依据
 
 1. **会做错事的问题优先**：误杀进程、敏感信息落盘、重复构建、状态谎报。
@@ -34,7 +41,7 @@
 
 | 状态 | # | 任务 | 验收 |
 |---|---|---|---|
-| 代码完成，待首轮 Actions | 1 | **CI**：GitHub Actions，`windows-latest` + `ubuntu-latest`，跑 `npm test`、`npm run plugin:test`、`npm pack --dry-run`；tag 触发构建发布产物 | PR 上红灯能拦住回归；tag 产出 `dist/dsh-plugin` 压缩包 |
+| 完成 | 1 | **CI**：GitHub Actions，`windows-latest` + `ubuntu-latest`，跑 `npm test`、`npm run plugin:test`、`npm pack --dry-run`；tag 触发构建发布产物 | PR 上红灯能拦住回归；tag 产出 `dist/dsh-plugin` 压缩包 |
 | 完成 | 2 | **生命周期测试**：把 `startRun → status → logs → stop`、`build` 并发锁、daemon 早退这些手工验证写成 `test/lifecycle.mjs`（临时工作区 + 短超时） | 不依赖真实项目，Windows/CI 稳定通过 |
 | 完成 | 3 | **插件 HTTP 集成测试**：用假 `ctx`/`req`/`res` 覆盖 `/projects` `/status` `/preview` `/logs` `/git-*` 与 4 类守卫 | 新增端点必须有测试，进 `plugin:test` |
 | 完成 | 4 | **stop 的 PID 复用防护**：记录写入时保存进程启动指纹（Windows `Get-Process.StartTime` / Linux `/proc/<pid>/stat`），停止前校验；无法校验时只标 stale 不 kill | 伪造记录指向任意存活进程时，stop 拒绝并说明原因 |
@@ -82,7 +89,6 @@
 
 ## 下一步（建议顺序）
 
-1. 推送 `feat/runtime-hardening` 并开 PR，让 CI 在 Windows/Ubuntu 真跑。
-2. CI 绿灯后登录 npm，复核 `@ywtuzi/devctl` scope 归属并创建 `devctl-v0.3.0` /
-   `dsh-devctl-panel-v2.1.0` tag。
-3. 开始 P1：平台抽象、配置 schema 校验、daemon/startRun 可测化。
+1. 开始 P1：平台抽象、配置 schema 校验、daemon/startRun 可测化。
+2. 保持 Git/tag 分发与本地 bundle 可用；npm registry 发布作为可选的后续发布任务。
+3. 未来有 npm 账号后，先认领 `@ywtuzi` scope，再执行发布检查、dry-run 和正式 publish。

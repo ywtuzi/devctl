@@ -77,6 +77,13 @@ node /path/to/devctl/bin/devctl.js build my-api-service
 
 也可以 `npm link` 后用 `devctl` 直接调用。
 
+## 当前发布状态
+
+- Git tag：`devctl-v0.3.0`、`dsh-devctl-panel-v2.1.0`，Windows/Ubuntu CI 与 tag 发布产物均已通过。
+- 核心 npm 包名已规划为 `@ywtuzi/devctl`，`npm publish --dry-run` 已通过，但**尚未发布到 npm**。
+- 当前推荐直接从 Git 签出运行，或使用 `npm link` 本地链接；不需要 npm 账号。
+- DSH 面板当前推荐同仓 `link:` 安装，或使用 tag CI 产出的 `dist/dsh-plugin` bundle。
+
 ## 命令
 
 | 命令 | 说明 |
@@ -387,7 +394,7 @@ npm run plugin:bundle          # 生成 dist/dsh-plugin（内含 vendor/ 核心�
 ## 路线图
 
 方向、优先级与验收标准见 [ROADMAP.md](ROADMAP.md)。当前基线：`@ywtuzi/devctl 0.3.0`（API v1）+
-`dsh-devctl-panel v2.1.0`。
+`dsh-devctl-panel v2.1.0`。代码版本已打 tag；npm registry 发布仍待账号与凭据。
 
 ## 测试
 
