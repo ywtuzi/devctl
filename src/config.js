@@ -1,6 +1,7 @@
 // 配置加载与 workspace 根定位
 import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
+import { stripBom } from './util.js'
 
 export const CONFIG_FILENAME = 'devctl.config.json'
 export const STATE_DIRNAME = '.devctl'
@@ -48,7 +49,9 @@ export const DEFAULT_CONFIG = {
   // 后端调试（JDWP）默认端口
   debug: { port: 5005 },
   limits: {
-    maxConcurrentBuilds: 2,
+    // 构建默认超时；0 = 不限制（长时间 deploy 由 --timeout 或配置自行决定）
+    buildTimeoutMs: 0,
+    // build --json 返回的日志尾巴行数
     logTailLines: 200,
   },
 }
@@ -69,7 +72,7 @@ export function loadConfig(root) {
   let raw = {}
   if (existsSync(file)) {
     try {
-      raw = JSON.parse(readFileSync(file, 'utf8'))
+      raw = JSON.parse(stripBom(readFileSync(file, 'utf8')))
     } catch (e) {
       throw new Error(`配置文件解析失败 ${file}: ${e.message}`)
     }
@@ -115,7 +118,7 @@ export function loadPrefs(root) {
   const file = statePaths(root).prefs
   if (!existsSync(file)) return { excluded: [], included: [] }
   try {
-    const raw = JSON.parse(readFileSync(file, 'utf8'))
+    const raw = JSON.parse(stripBom(readFileSync(file, 'utf8')))
     return {
       excluded: Array.isArray(raw.excluded) ? raw.excluded.filter((x) => typeof x === 'string') : [],
       included: Array.isArray(raw.included) ? raw.included.filter((x) => typeof x === 'string') : [],

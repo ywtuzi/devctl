@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, dirname } from 'node:path'
+import { join, dirname, relative } from 'node:path'
 import { loadConfig, savePrefs } from '../src/config.js'
 import { scanDetailed } from '../src/scan.js'
 
@@ -158,6 +158,56 @@ try {
   assert.equal(be2.tasks['package:product'].label, '生产包')
   assert.ok(be2.tasks.run, '原有 run 任务应保留')
   assert.ok(be2.tasks.debug, '原有 debug 任务应保留')
+
+  // —— 基础设施排除不提供「选入」入口 ——
+  // 默认 exclude 里有 **/node_modules：它命中的目录即便自身有 package.json，
+  // 也不该出现在「已剔除」里（否则面板会引导用户把依赖目录扫成项目）。
+  write('node_modules/some-dep/package.json', JSON.stringify({ name: 'dep', scripts: { dev: 'x' } }))
+  const infra = scanDetailed(root, config)
+  assert.ok(!infra.projects.some((p) => p.id === 'node_modules/some-dep'))
+  assert.ok(
+    !infra.excluded.some((e) => e.id === 'node_modules/some-dep'),
+    '**/node_modules 属于基础设施模式，不应提供选入'
+  )
+
+  // —— 具体路径排除仍提供选入入口 ——
+  write('vendor/legacy/package.json', JSON.stringify({ name: 'legacy', scripts: { dev: 'x' } }))
+  const explicit = scanDetailed(root, { ...config, exclude: [...config.exclude, 'vendor/legacy'] })
+  const explicitEntry = explicit.excluded.find((e) => e.id === 'vendor/legacy')
+  assert.ok(explicitEntry, '具体路径排除应出现在 excluded 里供选入')
+  assert.equal(explicitEntry.reason, 'config')
+  assert.equal(explicitEntry.pattern, 'vendor/legacy')
+
+  // —— 父目录被排除时，include 其后代仍然可达 ——
+  // 默认 exclude 里有裸名 archives；不修的话 walk 在 archives 就停下，
+  // include archives/old-app 永远匹配不到，命令会报 not-found。
+  write('archives/old-app/package.json', JSON.stringify({ name: 'old-app', scripts: { dev: 'x' } }))
+  const beforeInclude = scanDetailed(root, config)
+  assert.ok(!beforeInclude.projects.some((p) => p.id === 'archives/old-app'))
+  const included = scanDetailed(root, {
+    ...config,
+    prefs: { excluded: [], included: ['archives/old-app'] },
+  })
+  assert.ok(
+    included.projects.some((p) => p.id === 'archives/old-app'),
+    '被排除父目录下的子项目应能通过 include 选入'
+  )
+
+  // —— extraRoots 的相对路径按工作区根解析（不是进程 cwd）——
+  const outside = mkdtempSync(join(tmpdir(), 'devctl-extra-'))
+  try {
+    mkdirSync(join(outside, 'repo'), { recursive: true })
+    writeFileSync(join(outside, 'repo', 'package.json'), JSON.stringify({ name: 'x', scripts: { dev: 'vite' } }))
+    // extraRoots 是「容器的目录」（里面再放项目），不是项目目录本身
+    const rel = relative(root, outside).replace(/\\/g, '/')
+    const withExtraRoots = scanDetailed(root, { ...config, extraRoots: [rel] })
+    assert.ok(
+      withExtraRoots.projects.some((p) => p.absPath === join(outside, 'repo')),
+      'extraRoots 的相对路径应以工作区根为基准'
+    )
+  } finally {
+    rmSync(outside, { recursive: true, force: true })
+  }
 
   console.log('scan.mjs OK')
 } finally {

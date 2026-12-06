@@ -127,18 +127,39 @@ function fileState(x, y) {
   return 'modified'
 }
 
-/** 去掉 core.quotepath 的 C 风格引号（覆盖常见转义；不追求完备） */
-function unquotePath(s) {
-  if (!s.startsWith('"')) return s
-  try {
-    return s
-      .slice(1, -1)
-      .replace(/\\([0-7]{3})/g, (_, o) => String.fromCharCode(parseInt(o, 8)))
-      .replace(/\\"/g, '"')
-      .replace(/\\\\/g, '\\')
-  } catch {
-    return s
+/**
+ * 去掉 core.quotepath 的 C 风格引号。
+ *
+ * 中文文件名会被 git 转义成 UTF-8 字节的八进制（\344\270\255），
+ * 逐字节 String.fromCharCode 会解码成 Latin-1 乱码；必须先收集字节，
+ * 最后整体按 UTF-8 解一次。
+ */
+function unquotePath(raw) {
+  if (!raw.startsWith('"')) return raw
+  const body = raw.slice(1, raw.endsWith('"') ? -1 : undefined)
+  const bytes = []
+  for (let i = 0; i < body.length; i++) {
+    const ch = body[i]
+    if (ch === '\\' && i + 1 < body.length) {
+      const oct = body.slice(i + 1, i + 4)
+      if (/^[0-7]{3}$/.test(oct)) {
+        bytes.push(parseInt(oct, 8))
+        i += 3
+        continue
+      }
+      const next = body[i + 1]
+      if (next === 'n') bytes.push(0x0a)
+      else if (next === 't') bytes.push(0x09)
+      else bytes.push(...Buffer.from(next, 'utf8'))
+      i++
+      continue
+    }
+    const code = body.codePointAt(i)
+    const text = String.fromCodePoint(code)
+    bytes.push(...Buffer.from(text, 'utf8'))
+    if (code > 0xffff) i++ // 代理对占两个 code unit
   }
+  return Buffer.from(bytes).toString('utf8')
 }
 
 /**
@@ -521,6 +542,71 @@ export const gitCommandPreview = {
   'unstage': (paths) => `git reset -q HEAD -- ${paths.join(' ')}`,
   push: () => 'git push',
 }
+
+/* ------------------------------ 未跟踪文件的「伪 diff」 ------------------------------ */
+
+const UNTRACKED_MAX_BYTES = 100 * 1024
+const UNTRACKED_MAX_LINES = 1500
+
+/**
+ * 未跟踪文件没有旧版本，git diff 不输出任何东西；面板要展示时只能直接读文件，
+ * 合成一份「全新增」的 unified diff。上限 100KB / 1500 行，超了只提示不展示。
+ * 由 core 提供（而不是宿主自己拼），保证 CLI 将来接同一能力时行为一致。
+ */
+export async function gitDiffUntracked(absPath, path) {
+  const { readFileSync, statSync } = await import('node:fs')
+  const abs = join(absPath, path)
+  let text = ''
+  try {
+    if (statSync(abs).size > UNTRACKED_MAX_BYTES) {
+      return { path, untracked: true, truncated: true, unified: '(文件超过 100KB，不做全文展示；请用编辑器查看)' }
+    }
+    text = readFileSync(abs, 'utf8')
+  } catch (e) {
+    return { path, untracked: true, truncated: false, error: `读取失败: ${e.message}` }
+  }
+  const lines = text.split('\n')
+  const truncated = lines.length > UNTRACKED_MAX_LINES
+  return {
+    path,
+    untracked: true,
+    truncated,
+    unified: lines.slice(0, UNTRACKED_MAX_LINES).map((l) => `+${l}`).join('\n'),
+  }
+}
+
+/* ------------------------------ 快照与操作表 ------------------------------ */
+
+/** 单仓 git 面板快照：三次 spawn 并行，墙钟 ≈ 最慢的那条 */
+export async function gitSnapshot(absPath) {
+  const [status, branches, numstat] = await Promise.all([
+    gitStatusDetail(absPath),
+    gitBranches(absPath),
+    gitNumstat(absPath),
+  ])
+  return { absPath, status, branches, numstat }
+}
+
+/**
+ * git 操作表：面板的 op 名 → CLI 子命令名 / 需要的参数 / 预演命令。
+ *
+ * 这是**唯一事实来源**：之前面板自己维护 op 白名单、自己拼 CLI 参数、预演又走
+ * gitCommandPreview，三份规则已经漂移过一次（面板发 merge-abort，CLI 只认 abort，
+ * 「放弃合并」按钮 100% 失败）。现在预演与执行都从这张表推导。
+ */
+export const GIT_OP_SPECS = Object.freeze({
+  fetch: { sub: 'fetch', warn: null },
+  pull: { sub: 'pull', warn: null },
+  switch: { sub: 'switch', branch: true },
+  update: { sub: 'update', branch: true },
+  delete: { sub: 'delete', branch: true, force: true },
+  merge: { sub: 'merge', branch: true, warn: '把该分支合并进当前分支；如产生冲突，文件会标记为未合并状态（面板会出现「放弃合并」按钮）' },
+  'merge-abort': { sub: 'abort', warn: '放弃进行中的合并，工作区与暂存区回到合并前状态' },
+  commit: { sub: 'commit', msg: true, warn: '提交待提交区（已暂存）的变更；未暂存的改动保留在工作区' },
+  push: { sub: 'push', warn: '把本地提交推送到远端（无 upstream 时自动 push -u origin 当前分支）' },
+  stage: { sub: 'stage', paths: true },
+  unstage: { sub: 'unstage', paths: true },
+})
 
 /* ------------------------------ 并发限流 ------------------------------ */
 

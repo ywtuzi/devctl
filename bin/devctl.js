@@ -1,16 +1,19 @@
 #!/usr/bin/env node
 // devctl —— 多仓工作区项目运行器
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync, writeFileSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { findRoot, loadConfig, statePaths, loadPrefs, savePrefs, togglePrefs } from '../src/config.js'
-import { scan, scanDetailed, summarize } from '../src/scan.js'
-import { startRun, buildTask, stopRun, listRecords, readLogTail, isAlive, readRecord, acquireBuildLock, adoptBuildLock, releaseBuildLock, reconcileRecords, housekeep } from '../src/runner.js'
+import { scan, scanDetailed, summarize, toWireProject } from '../src/scan.js'
+import { startRun, buildTask, stopRun, readLog, readStatus, isAlive, readRecord, acquireBuildLock, adoptBuildLock, releaseBuildLock, housekeep } from '../src/runner.js'
 import { isPortFree } from '../src/ports.js'
-import { findFreePort } from '../src/ports.js'
 import { listNodeVersions, resolveJava, resolveMaven } from '../src/toolchain.js'
 import { c, renderTable, statusIcon, fmtDuration, printWarnings } from '../src/ui.js'
 import { sleep, padEnd } from '../src/util.js'
 import { parseArgs } from '../src/args.js'
+import { selectTask } from '../src/tasks.js'
+import { isSafeRunId } from '../src/validate.js'
+
+const VERSION = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version
 
 function resolveContext(opts) {
   const root = opts.root ? resolve(opts.root) : findRoot(process.cwd()) || process.cwd()
@@ -23,15 +26,11 @@ function fail(msg, code = 1) {
   process.exit(code)
 }
 
+// 默认任务规则在 src/tasks.js：CLI / 预演 / 面板共用同一份，
+// 免得面板按 A 任务加锁、CLI 按 B 任务执行。
 function pickTask(project, kind) {
-  const entries = Object.entries(project.tasks || {}).filter(([, t]) => t.kind === kind)
-  if (!entries.length) return null
-  const preferred = kind === 'run' ? ['dev', 'run'] : ['build']
-  for (const name of preferred) {
-    const hit = entries.find(([k, t]) => t.name === name || k === name || k.endsWith(`:${name}`))
-    if (hit) return hit[0]
-  }
-  return entries[0][0]
+  const task = selectTask(project, { kind })
+  return task ? task.name : null
 }
 
 function requireProject(projects, id) {
@@ -60,28 +59,8 @@ async function cmdList(opts, ctx) {
         {
           root: ctx.root,
           summary: summarize(projects),
-          projects: filtered.map((p) => ({
-            id: p.id,
-            displayName: p.displayName,
-            packageName: p.packageName || null,
-            kind: p.kind,
-            type: p.type,
-            runnable: p.runnable,
-            node: p.node,
-            version: p.version || null,
-            basePort: p.basePort,
-            tasks: Object.entries(p.tasks).map(([k, t]) => ({
-              name: k,
-              kind: t.kind,
-              section: t.section || null,
-              label: t.label || null,
-              platform: t.platform || null,
-              action: t.action || null,
-              detail: t.detail || null,
-              note: t.note || null,
-            })),
-            warnings: p.warnings,
-          })),
+          // 与面板 /projects 共用同一个序列化函数（契约只在这里维护）
+          projects: filtered.map(toWireProject),
           excluded,
         },
         null,
@@ -354,7 +333,8 @@ async function cmdBuild(opts, ctx) {
     json: opts.json,
     module: opts.module || null,
     profile: opts.profile || null,
-    timeoutMs: opts.timeout,
+    // --timeout 优先；没给就用配置里的默认值（0 = 不限制）
+    timeoutMs: opts.timeout || ctx.config.limits?.buildTimeoutMs || undefined,
     onData:
       opts.json || opts.quiet
         ? null
@@ -386,14 +366,9 @@ async function cmdBuild(opts, ctx) {
 }
 
 async function cmdStatus(opts, ctx) {
-  // 先自愈：进程已经死了的 running 记录纠正成 stale，避免显示"运行中"却停不掉
-  const healed = reconcileRecords(ctx.root)
-  const records = listRecords(ctx.root)
-  const live = records.filter((r) => r.status === 'running' && isAlive(r.pid))
-  const recent = records
-    .filter((r) => r.status !== 'starting')
-    .sort((a, b) => String(b.startedAt).localeCompare(String(a.startedAt)))
-    .slice(0, 15)
+  // 自愈 + 快照走 core 的 readStatus（面板 /status 是同一个实现）：
+  // 僵尸记录一律纠正成 stale，CLI 与面板不会再说两套状态。
+  const { running: live, recent, healed } = readStatus(ctx.root, { recentLimit: 15 })
 
   if (opts.json) {
     console.log(JSON.stringify({ root: ctx.root, running: live, recent }, null, 2))
@@ -423,38 +398,48 @@ async function cmdStatus(opts, ctx) {
   }
 }
 
+const TERMINAL_STATUSES = ['exited', 'failed', 'stopped', 'timeout', 'stale']
+
 async function cmdLogs(opts, ctx) {
   const runId = opts._[1]
   if (!runId) fail('用法: devctl logs <runId> [--lines 120] [-f]')
+  if (!isSafeRunId(runId)) fail(`非法 runId: ${runId}`)
   const rec = readRecord(ctx.root, runId)
   if (!rec) fail(`找不到运行记录: ${runId}`)
 
   if (opts.follow) {
-    let seen = 0
+    // 按字节偏移增量读：行数索引在日志超过窗口（5000 行）后会永久丢新增行
+    let offset = null
     for (;;) {
-      const { lines } = readLogTail(ctx.root, runId, 5000)
-      for (const l of lines.slice(seen)) console.log(l)
-      seen = lines.length
+      const chunk = readLog(ctx.root, runId, offset == null ? { lines: 5000 } : { offset })
+      if (offset == null) {
+        for (const l of chunk.lines) console.log(l)
+      } else if (chunk.data) {
+        process.stdout.write(chunk.data)
+      }
+      offset = chunk.offset
       const r = readRecord(ctx.root, runId)
-      if (r && ['exited', 'failed', 'stopped', 'timeout', 'stale'].includes(r.status)) break
+      if (!r) break
+      if (TERMINAL_STATUSES.includes(r.status)) break
       await sleep(800)
     }
     return
   }
 
-  const { lines } = readLogTail(ctx.root, runId, opts.lines || 120)
+  const chunk = readLog(ctx.root, runId, { lines: opts.lines || 120 })
   if (opts.json) {
-    console.log(JSON.stringify({ runId, logPath: rec.logPath, lines }, null, 2))
+    console.log(JSON.stringify({ runId, logPath: chunk.path, lines: chunk.lines }, null, 2))
     return
   }
-  for (const l of lines) console.log(l)
+  for (const l of chunk.lines) console.log(l)
 }
 
 async function cmdStop(opts, ctx) {
   const target = opts._[1]
   if (!target) fail('用法: devctl stop <runId|项目ID>')
   const asRun = readRecord(ctx.root, target)
-  const results = stopRun(ctx.root, asRun ? { runId: target } : { projectId: target })
+  // stopRun 现在会等进程真的退出再返回（面板与 CLI 看到的是同一个结论）
+  const results = await stopRun(ctx.root, asRun ? { runId: target } : { projectId: target })
   if (opts.json) {
     console.log(JSON.stringify(results, null, 2))
     return
@@ -464,7 +449,8 @@ async function cmdStop(opts, ctx) {
     return
   }
   for (const r of results) {
-    console.log(`${r.stopped ? c.green('■') : c.red('✗')} ${r.runId} pid=${r.pid}`)
+    const tail = r.reason ? c.dim(` — ${r.reason}`) : r.gone === false ? c.yellow(' — 进程未在等待窗口内退出') : ''
+    console.log(`${r.stopped ? c.green('■') : c.red('✗')} ${r.runId} pid=${r.pid ?? '-'}${tail}`)
   }
 }
 
@@ -661,7 +647,8 @@ async function cmdGit(opts, ctx) {
   fail(`未知 git 子命令: ${sub}\n  可用: status / branches / files / fetch / pull / switch / update / delete / merge / abort / stage / unstage / commit / push`)
 }
 
-function cmdDoctor(opts, ctx) {  const cfg = ctx.config
+function cmdDoctor(opts, ctx) {
+  const cfg = ctx.config
   const versions = listNodeVersions(cfg.toolchain.nvmRoot)
   const java = resolveJava(cfg.toolchain.javaHome)
   const maven = resolveMaven(cfg.toolchain.mavenHome)
@@ -691,8 +678,9 @@ function cmdDoctor(opts, ctx) {  const cfg = ctx.config
   lines.push(`  defaultNode ${cfg.toolchain.defaultNode || c.dim('(不绑定)')}`)
 
   lines.push(`\n${c.bold('配置')}`)
+  lines.push(`  devctl    v${VERSION}`)
   lines.push(`  root      ${ctx.root}`)
-  lines.push(`  配置根     ${findRoot(process.cwd()) || c.red('未找到 devctl.config.json')}`)
+  lines.push(`  配置根     ${findRoot(opts.root ? resolve(opts.root) : process.cwd()) || c.red('未找到 devctl.config.json')}`)
   lines.push(`  排除规则   ${cfg.exclude.length} 条`)
   lines.push(`  覆盖项目   ${Object.keys(cfg.overrides).length} 个`)
   lines.push(`  剔除/选入  剔除 ${prefs.excluded.length} · 选入 ${prefs.included.length}`)
@@ -739,25 +727,38 @@ ${c.bold('devctl')} —— 多仓工作区项目运行器
   ${c.blue('exclude')} <项目>           剔除项目（写 .devctl/prefs.json）
   ${c.blue('include')} <项目>           选入项目（覆盖 config 的 exclude）
   ${c.blue('git')} <子命令> [项目] [分支] git 集成：
-                     status  全部项目分支速览（零开销直读）
-                     branches <项目>        本地/远端分支列表
-                     log <项目> <分支> [-n] 分支最近提交记录（默认 20 条）
-                     fetch <项目>           拉取远端（--prune）
-                     pull <项目>            拉取并快进（--ff-only，脏工作区会拒绝）
-                     switch <项目> <分支>   切换分支
-                     update <项目> <分支>   不切分支，把该分支快进到远端（fetch ff）
-                     delete <项目> <分支>   删除本地分支（仅已合并，-d）
+                     status                    全部项目分支速览（零开销直读）
+                     branches <项目>           本地/远端分支列表
+                     files <项目>              变更文件清单（含冲突/未跟踪）
+                     log <项目> <分支> [-n]    分支最近提交记录（默认 20 条）
+                     fetch <项目>              拉取远端（--prune）
+                     pull <项目>               拉取并快进（--ff-only，脏工作区会拒绝）
+                     switch <项目> <分支>      切换分支
+                     update <项目> <分支>      不切分支，把该分支快进到远端（fetch ff）
+                     delete <项目> <分支>      删除本地分支（仅已合并，--force 用 -D）
+                     merge <项目> <分支>       合并进当前分支
+                     abort <项目>              放弃进行中的合并
+                     stage|unstage <项目> <路径...>  暂存 / 取消暂存
+                     commit <项目> --msg "..." [--all]  提交暂存区
+                     push <项目>               推送（无 upstream 时 push -u）
   ${c.blue('doctor')}                   工具链自检
+  ${c.blue('--version')}                显示版本
 
 选项：
   --root <dir>      指定工作区根（默认向上查找 devctl.config.json）
   --json            机器可读输出（供 AI agent 与面板使用）
+  --type <maven|node>  list 时按类型过滤
   --node <版本>     临时指定 Node 版本
   --port <端口>     指定端口
   --module <模块>   只构建/发布这个 Maven 模块（默认整个 reactor）
   --profile <环境>  激活 Maven profile（正式包/测试包，如 release-product）
   --timeout <ms>    构建超时
   --lines <n>       日志行数
+  --n <条数>        git log 的提交条数（默认 20）
+  --all             git commit 先 add -A
+  --force           git delete 强制删除未合并分支（-D）
+  --quiet, -q       构建时不回显子进程输出
+  --follow, -f      日志跟随
 
 示例：
   devctl list
@@ -775,6 +776,11 @@ async function main() {
   const argv = process.argv.slice(2)
   const opts = parseArgs(argv)
   const cmd = opts._[0]
+
+  if (opts.version) {
+    console.log(VERSION)
+    return
+  }
 
   if (!cmd || opts.help) {
     console.log(HELP)

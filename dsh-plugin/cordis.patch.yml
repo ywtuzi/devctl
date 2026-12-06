@@ -2,12 +2,16 @@
     - id: devctl-panel
       name: 'dsh-devctl-panel'
       # 不写 config：默认以 DSH 当前工作目录作为工作区根，
-      # CLI 依次在下列位置查找：
-      #   1. <root>/devctl/bin/devctl.js
-      #   2. <root>/bin/devctl.js
-      #   3. 本插件相邻的 ../bin/devctl.js（插件与 CLI 同仓时命中）
+      # 核心（devctl）按以下顺序查找：
+      #   1. 本插件配置的 corePath
+      #   2. 本插件配置的 cliPath（由它反推核心目录）
+      #   3. 同仓签出：<repo>/dsh-plugin/..（package.json name=devctl）
+      #   4. 已安装的 npm 依赖 devctl
+      #   5. <工作区根>/devctl 或 <工作区根>/node_modules/devctl
+      #   6. 本插件目录下的 vendor/（npm run plugin:bundle 生成的发布产物）
       #
       # 需要固定路径时再取消注释：
       # config:
       #   root: '<工作区根绝对路径>'
-      #   cliPath: '<devctl/bin/devctl.js 绝对路径>'
+      #   corePath: '<devctl 仓库根，或 devctl/src/api.js 的绝对路径>'
+      #   cliPath: '<devctl/bin/devctl.js 的绝对路径>'

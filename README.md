@@ -5,6 +5,16 @@
 多仓工作区项目运行器：扫描识别工作区里的前后端项目，统一 `run` / `build` / `debug`，
 给人和 AI agent 提供同一份项目注册表。
 
+本仓是**两个可以各自独立演进的项目**：
+
+| 项目 | 位置 | 说明 |
+|---|---|---|
+| `devctl`（核心） | 根目录 | CLI + 公开编程接口 `src/api.js`，零第三方依赖 |
+| `dsh-devctl-panel`（插件） | `dsh-plugin/` | DeepSeek Harness 悬浮面板，只通过 `src/api.js` 复用核心，见 [插件 README](dsh-plugin/README.md) |
+
+两者之间没有源码副本：插件运行期按顺序定位核心（`corePath` → `cliPath` → 同仓签出 →
+已安装的 npm 包 → 工作区 → 发布产物 `vendor/`）。架构与边界见 [ARCHITECTURE.md](ARCHITECTURE.md)。
+
 ```
 不加 devctl：每个仓记一套命令                    加了 devctl：一份注册表
 ┌──────────────┐  cd web-a && npm run dev           ┌────────────────────────┐
@@ -30,16 +40,24 @@ devctl 把这些差异收敛成一次扫描的结果：**不需要配置就能�
 - **零配置起步**：识别 `pom.xml` / `package.json`，自动推导可运行模块与任务
 - **工具链按项目绑定**：直接拼 nvm 里对应版本的 `node.exe` 绝对路径，不调 `nvm use`；Maven 项目覆写 `JAVA_HOME`
 - **长驻任务 daemon 化**：`run` 立即返回 `runId` + `pid` + `url`，进程不随终端关闭而死
-- **编码自适应**：Maven 的 GBK 与 Node 工具的 UTF-8 分开解码，日志统一落 UTF-8
-- **端口冲突自动偏移**：多个前端同默认端口时可以并存
-- **剔除 / 选入**：交互状态单独存放，不改你手写的配置
-- **后端 debug**：给 `spring-boot:run` 注入 JDWP，IDE 直接 attach
+- **编码按任务选**：Maven 输出按 GBK 解码、Node 工具按 UTF-8，日志统一落 UTF-8，tail 只在完整行边界解码
+- **端口冲突自动偏移**：vue-cli（`PORT`）与 vite（`--port`）都能偏移，预演与执行共用同一套选择
+- **剔除 / 选入**：交互状态单独存放，不改你手写的配置；基础设施目录（`node_modules` 等）不会提供选入
+- **后端 debug**：给 `spring-boot:run` 注入 JDWP（默认 5005，只监听 localhost），IDE 直接 attach
+- **git 集成**：分支速览零 spawn；status / branches / files / fetch / pull / switch / merge /
+  commit / push 全支持（面板里写操作都要先预演确认）
 - **全链路 `--json`**：agent 不需要解析人类输出
+- **公开编程接口**：`import { buildPlan, readStatus, readLog } from 'devctl'`，
+  `API_VERSION` 版本化，插件 / MCP / 编辑器扩展都能进程内复用
 
 ## 依赖
 
 - Node **≥ 18**（用 nvm 管理更省事；本工具自身零第三方依赖，不需要 `npm install`）
 - Maven 项目需要可用的 `mvn`，Node 项目需要已安装依赖
+
+> 平台：工具链解析（`node.exe` / `java.exe` / `where` / `mvn.cmd` / PATH 分隔符）目前按
+> **Windows** 实现，在 Linux / macOS 上会降级为 PATH 上的 `node` / `mvn`，日志编码也按 GBK
+> 处理，可能乱码。建议先跑 `devctl doctor` 确认工具链。
 
 ## 快速开始
 
@@ -72,10 +90,33 @@ node /path/to/devctl/bin/devctl.js build my-api-service
 | `devctl logs <runId> [--lines N] [-f]` | 查看日志 |
 | `devctl ports [端口...]` | 端口占用检查 |
 | `devctl exclude\|include <项目>` | 从列表剔除 / 选回 |
-| `devctl doctor` | 工具链自检 |
+| `devctl git <子命令> [项目] [分支] [--json]` | git 集成，见下 |
+| `devctl doctor [--json]` | 工具链自检 |
+| `devctl --version` | 版本号 |
 
-全局选项：`--root <dir>`、`--json`、`--node`、`--port`、`--timeout`、`--lines`
+全局选项：`--root <dir>`、`--json`、`--type maven\|node`、`--node`、`--port`、`--module`、
+`--profile`、`--timeout`、`--lines`、`--n`、`--all`、`--force`、`--quiet`、`--follow`
 退出码：`0` 成功 / `1` 业务失败 / `2` 参数错误
+
+### git 子命令
+
+```bash
+devctl git status                        # 全部项目分支速览（直读 .git/HEAD，零 spawn）
+devctl git branches <项目>               # 本地/远端分支 + upstream 差异 + 相对基准分支进度
+devctl git files <项目>                   # 变更文件清单（含冲突 / 未跟踪）
+devctl git log <项目> <分支> [-n 20]      # 分支最近提交
+devctl git fetch <项目>                   # fetch --prune
+devctl git pull <项目>                    # pull --ff-only（脏工作区会拒绝）
+devctl git switch <项目> <分支>           # 切换分支
+devctl git update <项目> <分支>           # 不切分支，把该分支快进到远端
+devctl git delete <项目> <分支> [--force]  # 默认 -d 只删已合并；--force → -D
+devctl git merge <项目> <分支>            # 合并进当前分支
+devctl git abort <项目>                   # 放弃进行中的合并
+devctl git stage <项目> <路径...>         # git add --
+devctl git unstage <项目> <路径...>       # git reset -q HEAD --
+devctl git commit <项目> --msg "..." [--all]
+devctl git push <项目>                    # 无 upstream 时自动 push -u origin <当前分支>
+```
 
 ### 例子
 
@@ -93,6 +134,9 @@ devctl logs web-a_dev_20260101090000 -f   # 跟日志
 
 **只写差异。** 能自动推出来的（构建系统、可运行模块、脚本名、端口）绝不重复写，
 否则仓库一变配置就腐烂。空字符串等同于不写，表示自动推断。
+
+> 示例里的注释只用于说明：**实际配置文件必须是严格 JSON**（不支持 `//` 注释，
+> 带 BOM 的 UTF-8 可以）。照抄时请删掉注释。
 
 ```jsonc
 {
@@ -274,13 +318,18 @@ export function extraProjects(ctx)   // 可选：贡献目录扫描之外的项�
 
 ```
 .devctl/
-  manifest.json         扫描结果
-  runs/<runId>.json     运行记录
-  logs/<runId>.log      日志（UTF-8）
-  prefs.json            剔除 / 选入偏好
+  manifest.json          扫描结果（devctl scan 写）
+  runs/<runId>.json      运行记录
+  runs/<runId>.spec.json daemon 启动规格（含子进程 env，daemon 读完立即删除）
+  logs/<runId>.log       日志（UTF-8）
+  locks/build-*.lock     跨进程构建锁
+  prefs.json             剔除 / 选入偏好
+  last-housekeep.json    家务节流标记
 ```
 
-`.devctl/` 已在 `.gitignore` 里——它包含绝对路径与本机信息。
+`.devctl/` 已在 `.gitignore` 里——它包含绝对路径与本机信息，`*.spec.json` 里还可能有
+子进程环境变量（token / 密码），所以 daemon 解析后立即删除，失败路径由保留期清理兜底。
+记录与日志按 mtime 保留 14 天；`running` 记录及其日志永远保留。
 
 ## 目录
 
@@ -288,32 +337,61 @@ export function extraProjects(ctx)   // 可选：贡献目录扫描之外的项�
 bin/devctl.js        CLI 入口
 bin/plan.js          预演：只解析命令不执行（面板二次确认用）
 bin/attach.js        前台运行：保留彩色输出与 Ctrl+C
+src/api.js           公开编程接口（唯一契约入口，API_VERSION）
 src/config.js        配置加载、根定位、剔除/选入偏好
-src/scan.js          目录扫描、override 合并、端口冲突
-src/detectors/      生态探测器（maven / node / marker / custom）
+src/args.js          CLI 参数解析
+src/validate.js      入参校验（runId / 项目 ID / 分支 / 仓库内路径）
+src/tasks.js         默认任务选择（CLI / 预演 / 面板共用）
+src/scan.js          目录扫描、override 合并、端口冲突、wire 序列化
+src/plan.js          预演：算命令不执行
+src/detectors/       生态探测器（maven / node / marker / custom）
 src/toolchain.js     Node(nvm) / Java / Maven 解析
-src/runner.js        命令解析、spawn、解码、日志、运行态
+src/runner.js        命令解析、spawn、解码、日志、运行态、锁、GC
+src/git.js           git 集成（分支直读 / 快照 / 操作表 / 预演）
 src/daemon.js        长驻任务守护进程
 src/ports.js         端口探测
-src/ui.js            表格与颜色
-dsh-plugin/          DeepSeek Harness 悬浮面板插件
+src/ui.js            表格与颜色（CLI 展示层）
+scripts/build-plugin-bundle.mjs  生成可独立分发的插件目录（dist/）
+dsh-plugin/          DeepSeek Harness 面板插件（独立项目，见下）
 ```
+
+## 编程接口
+
+宿主（DSH 面板、MCP、编辑器扩展、脚本）复用核心逻辑时，只用 `src/api.js`：
+
+```js
+import { API_VERSION, loadConfig, scanDetailed, buildPlan, readStatus, readLog } from 'devctl'
+
+const config = loadConfig(root)
+const { projects } = scanDetailed(root, config)
+const plan = await buildPlan({ root, config, id: 'web-a', taskName: 'dev' })  // 不执行
+const { running, recent } = readStatus(root)       // 统一 @status 词汇 + 僵尸自愈
+const chunk = readLog(root, runId, { lines: 200 })  // 或 { offset } 做增量 tail
+```
+
+约定见 [ARCHITECTURE.md](ARCHITECTURE.md)：导出名只增不删，破坏性变更提升 `API_VERSION`。
 
 ## DeepSeek Harness 面板
 
-`dsh-plugin/` 是一个 DSH bundle：右下角悬浮按钮 → 项目面板，展示运行中 / 打包中状态，
-运行与打包都要二次确认并显示将要执行的完整命令。
+`dsh-plugin/` 是**独立的第二个项目**（自己的 `package.json` / README / 测试）：
+右下角悬浮按钮 → 项目面板，展示运行中 / 打包中状态，运行与打包都要二次确认并显示将要执行的完整命令。
+
+它不包含项目识别逻辑，只通过 `src/api.js` 使用核心；需要一个能独立分发的插件目录时：
+
+```bash
+npm run plugin:bundle          # 生成 dist/dsh-plugin（内含 vendor/ 核心副本）
+```
 
 安装方式与配置说明见 [`dsh-plugin/README.md`](dsh-plugin/README.md)。
 
 ## 测试
 
 ```bash
-npm test
+npm test              # 核心：参数 / 校验 / 探测器 / 扫描 / 运行态 / 锁 / 预演 / git
+npm run plugin:test   # 插件：边界（不许复制核心逻辑）+ 核心定位
 ```
 
-覆盖排除规则匹配、Maven/Node 解析、runId 合法性、端口探测。全部在临时目录里跑，
-不依赖外部服务。
+全部在临时目录里跑，不依赖外部服务与网络（`git` 相关用例需要一个可用的 `git`）。
 
 ## 许可
 

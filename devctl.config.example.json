@@ -100,7 +100,8 @@
   },
 
   "limits": {
-    "maxConcurrentBuilds": 2,
+    "_comment": "buildTimeoutMs=0 表示不限制（构建卡死时用 --timeout 或这里设默认值）",
+    "buildTimeoutMs": 0,
     "logTailLines": 200
   }
 }

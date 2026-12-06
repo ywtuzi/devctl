@@ -12,3 +12,7 @@ node_modules/
 *.log
 .DS_Store
 Thumbs.db
+
+# 插件发布产物（npm run plugin:bundle）：内含核心副本 vendor/，
+# 是构建输出而不是源码；分发包从这里发布，不入库。
+dist/

@@ -1,11 +1,14 @@
 // 执行器：解析命令、spawn、GBK 解码、日志与运行态记录
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync, renameSync, openSync, closeSync, readSync, statSync, unlinkSync } from 'node:fs'
+import { randomBytes } from 'node:crypto'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { spawn, spawnSync } from 'node:child_process'
 import { sleep } from './util.js'
 import { statePaths } from './config.js'
-import { buildEnv, resolveJava, resolveMaven, resolveNode } from './toolchain.js'
+import { resolveNode, resolveJava, resolveMaven, buildEnv } from './toolchain.js'
+import { isSafeRunId } from './validate.js'
+import { findFreePort } from './ports.js'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const DAEMON = join(__dirname, 'daemon.js')
@@ -34,17 +37,23 @@ export function runIdFor(projectId, task) {
   // 注意：Windows 文件名不允许 : < > " / \ | ? * ，
   // 像 uni-app 的 `dev:mp-weixin` 直接拼进去会变成 NTFS 备用数据流，
   // 目录里看到的文件名会被截断，导致 status/stop 找不到记录。
-  const safe = `${projectId}_${task}`.replace(/[^a-zA-Z0-9_.-]/g, '-')
-  // 毫秒 + 进程内序号：同一毫秒内重复启动同一任务也不会互相覆盖记录
-  const uniq = `${String(d.getMilliseconds()).padStart(3, '0')}${String(runSeq++)}`
+  // 非 ASCII 的项目 ID 会被替换成 '-'，所以前缀还要截断（深目录 + 长 ID 会顶到 255 字符上限）。
+  const safe = `${projectId}_${task}`.replace(/[^a-zA-Z0-9_.-]/g, '-').slice(0, 80)
+  // 毫秒 + 进程内序号 + 随机数：不同进程（面板 / 终端 / 脚本）在同一毫秒启动
+  // 同一项目同一任务时，进程内序号都从 0 开始，光靠它仍会生成相同 runId，
+  // 两个 daemon 会写同一份记录与日志、互相覆盖。
+  const uniq = `${String(d.getMilliseconds()).padStart(3, '0')}${String(runSeq++).slice(-2)}${randomBytes(3).toString('hex')}`
   return `${safe}_${stamp}${uniq}`
 }
 
 export function recordPath(root, runId) {
+  // runId 会被拼进文件路径：CLI 的 `logs ../../x` 之类必须先挡住
+  if (!isSafeRunId(runId)) throw new Error(`非法 runId: ${String(runId).slice(0, 80)}`)
   return join(statePaths(root).runs, `${runId}.json`)
 }
 
 export function readRecord(root, runId) {
+  if (!isSafeRunId(runId)) return null
   const p = recordPath(root, runId)
   if (!existsSync(p)) return null
   try {
@@ -112,11 +121,22 @@ export function isAlive(pid) {
  * 把「status=running 但进程已经不在了」的记录纠正成 stale。
  * 不纠正的后果：status 把它当运行中（● 图标），logs -f 会永远等下去，
  * 面板也会显示一个点不掉的"运行中"。
- * 只处理 running；starting 是留给 startRun 自己判超时的。
+ *
+ * starting 也要收：CLI 写完 starting 后被杀了、或 daemon 始终没上报 pid 时，
+ * 这条记录既不显示（status 过滤 starting）又不会被 GC（原来无条件保留），
+ * 会永久占着 runId，logs -f 对着它死等。超过 grace 就判 stale。
  */
-export function reconcileRecords(root) {
+export function reconcileRecords(root, { startingGraceMs = 120 * 1000 } = {}) {
   const changed = []
+  const now = Date.now()
   for (const r of listRecords(root)) {
+    if (r.status === 'starting') {
+      const started = Date.parse(r.startedAt || '')
+      if (Number.isFinite(started) && now - started < startingGraceMs) continue
+      writeRecord(root, r.runId, { status: 'stale', endedAt: new Date().toISOString() })
+      changed.push({ runId: r.runId, pid: r.pid || null })
+      continue
+    }
     if (r.status !== 'running') continue
     if (r.pid && isAlive(r.pid)) continue
     writeRecord(root, r.runId, { status: 'stale', endedAt: new Date().toISOString() })
@@ -232,7 +252,9 @@ export function buildExecSpec({ project, task, config, port, module, profile }) 
     runtimeLabel = `java ${javaInfo.ok ? javaInfo.home : 'PATH'}`
     if (task.debug) {
       const dp = project.debugPort || (config.debug && config.debug.port) || 5005
-      // JDK 8 用 address=<port>；JDK 9+ 才需要 *:port 形式。
+      // 用 address=<port>：只监听 localhost。JDK 9+ 若要接受远程 attach 需写
+      // address=*:<port>，但把调试端口暴露到局域网没有好处，所以保持 localhost；
+      // JDK 8 与 9+ 都接受 address=<port>。
       // suspend=n：应用照常启动，IDE 随时 attach。
       args.push(
         `-Dspring-boot.run.jvmArguments=-agentlib:jdwp=transport=dt_socket,server=y,suspend=n,address=${dp}`
@@ -274,6 +296,27 @@ export function buildExecSpec({ project, task, config, port, module, profile }) 
   // 自定义任务可以指定子目录（相对项目根）
   const workdir = task.cwd ? join(project.absPath, task.cwd) : project.absPath
 
+  // 工具链解析失败不能静默降级：用户写了错误的 mavenHome / JAVA_HOME，
+  // 命令仍然会跑（回退到 PATH），但结果不对时完全没有线索。
+  const warnings = []
+  if (nodeInfo && nodeInfo.missing) warnings.push(`Node ${nodeWanted} 未安装，回退到当前运行时`)
+  if (task.type === 'mvn') {
+    if (!maven.ok) {
+      warnings.push(
+        config.toolchain.mavenHome
+          ? `mavenHome 无效（${config.toolchain.mavenHome}），已回退到 PATH 上的 mvn`
+          : '未在 PATH 上找到 mvn'
+      )
+    }
+    if (!javaInfo.ok) {
+      warnings.push(
+        config.toolchain.javaHome
+          ? `JAVA_HOME 无效：${javaInfo.reason}`
+          : '未配置 JAVA_HOME，将使用 PATH 上的 java（可能是个 JRE）'
+      )
+    }
+  }
+
   return {
     cmd,
     args,
@@ -283,7 +326,35 @@ export function buildExecSpec({ project, task, config, port, module, profile }) 
     encoding: task.encoding || 'utf8',
     runtimeLabel,
     nodeVersion,
-    warnings: nodeInfo && nodeInfo.missing ? [`Node ${nodeWanted} 未安装，回退到当前运行时`] : [],
+    warnings,
+  }
+}
+
+/* ------------------------------ 端口选择 ------------------------------ */
+
+/** 能接受端口注入的项目类型：vue-cli 走 PORT 环境变量，vite 走 --port */
+const PORT_INJECTABLE = new Set(['vue-cli', 'vite'])
+
+/**
+ * 选端口。预演（buildPlan）与真正启动（startRun）必须走同一个函数，
+ * 否则面板上看到的端口/URL 和实际注入的对不上（vite 之前就是这样）。
+ * @returns {{ port: number|null, warning: string|null, shifted: boolean }}
+ */
+export async function choosePort(project, task, override = null) {
+  const none = { port: null, warning: null, shifted: false }
+  if (override) return { port: override, warning: null, shifted: false }
+  if (!project || !project.basePort) return none
+  if (task && task.kind === 'build') return none
+  if (!PORT_INJECTABLE.has(project.type)) return none
+
+  const free = await findFreePort(project.basePort)
+  if (free == null) {
+    return { port: null, warning: `端口 ${project.basePort} 起 30 个连续端口都被占用，未注入端口`, shifted: false }
+  }
+  return {
+    port: free,
+    warning: free === project.basePort ? null : `端口 ${project.basePort} 被占用，改用 ${free}`,
+    shifted: free !== project.basePort,
   }
 }
 
@@ -312,18 +383,9 @@ export async function startRun({ root, project, taskName, config, portOverride, 
   const paths = ensureState(root)
   const runId = runIdFor(project.id, taskName)
 
-  // 端口：vue-cli（PORT 环境变量）与 vite（--port 参数）都支持注入；
-  // 其它类型（uni-app 等）行为不确定，保持不碰。
-  let port = portOverride
-  let portWarning = null
-  const portInjectable = project.type === 'vue-cli' || project.type === 'vite'
-  if (!port && project.basePort && portInjectable) {
-    const { findFreePort } = await import('./ports.js')
-    port = await findFreePort(project.basePort)
-    if (port !== project.basePort) {
-      portWarning = `端口 ${project.basePort} 被占用，改用 ${port}`
-    }
-  }
+  // 端口选择与预演（buildPlan）共用同一个函数，避免「预演看到的端口」和
+  // 「真正用的端口」不一致；vite 过去只在执行时偏移、预演不显示。
+  const { port, warning: portWarning } = await choosePort(project, task, portOverride)
 
   const spec = buildExecSpec({ project, task, config, port })
   const logPath = join(paths.logs, `${runId}.log`)
@@ -375,7 +437,13 @@ export async function startRun({ root, project, taskName, config, portOverride, 
     stdio: 'ignore',
     windowsHide: true,
   })
+  child.on('error', () => {
+    /* spawn 失败由下面的超时分支统一收尸；这里只避免未处理事件把进程打崩 */
+  })
   child.unref()
+  // 记下 daemon 的 pid：超时后要能把它收掉，否则「报失败但稍后真的起来」，
+  // 重试一次就有两个 dev server 抢同一个端口。
+  writeRecord(root, runId, { daemonPid: child.pid || null })
 
   // 等 daemon 把 pid 写进来；失败要明确报错，不能假装启动成功
   const deadline = Date.now() + 8000
@@ -386,6 +454,12 @@ export async function startRun({ root, project, taskName, config, portOverride, 
     if (rec && rec.status !== 'starting') break
   }
   if (!rec || rec.status === 'starting') {
+    killTree(child.pid)
+    try {
+      unlinkSync(specPath)
+    } catch {
+      /* 已被 daemon 读走 */
+    }
     writeRecord(root, runId, {
       status: 'failed',
       error: '守护进程未在 8 秒内上报 pid',
@@ -478,16 +552,32 @@ export function buildTask({ root, project, taskName, config, json, onData, timeo
   const fd = openSync(logPath, 'w')
   const decode = makeDecoder(spec.encoding)
   const tail = []
+  // stderr 只留最后 256KB：失败时要靠它提炼错误，但不能让一个刷屏的构建
+  // 把整份 stderr 堆在宿主内存里（构建可能跑几十分钟）。
+  const STDERR_MAX = 256 * 1024
   let stderrText = ''
+  // 跨 chunk 的半行缓冲：一条报错被 chunk 边界切开时，直接按 chunk split 会
+  // 把它拆成两条，行首锚定的错误行匹配（\[ERROR\] / ^ERROR\b）就漏了。
+  let partial = ''
 
   return new Promise((resolve) => {
-    const child = spawn(spec.cmd, spec.args, {
-      cwd: spec.cwd,
-      env: spec.env,
-      shell: spec.shell,
-      windowsHide: true,
-      stdio: ['ignore', 'pipe', 'pipe'],
-    })
+    let child
+    try {
+      child = spawn(spec.cmd, spec.args, {
+        cwd: spec.cwd,
+        env: spec.env,
+        shell: spec.shell,
+        windowsHide: true,
+        stdio: ['ignore', 'pipe', 'pipe'],
+      })
+    } catch (e) {
+      // cwd 不存在 / 参数非法时 spawn 会同步抛：必须收掉 fd 并把记录改成失败，
+      // 否则记录永远停在 running，之后每次 status 都显示一个停不掉的构建。
+      try { closeSync(fd) } catch { /* ignore */ }
+      const message = String((e && e.message) || e)
+      writeRecord(root, runId, { status: 'failed', endedAt: new Date().toISOString(), error: message })
+      return resolve({ runId, exitCode: -1, status: 'failed', error: message, durationMs: 0, tail, logPath })
+    }
 
     writeRecord(root, runId, { pid: child.pid })
 
@@ -499,11 +589,17 @@ export function buildTask({ root, project, taskName, config, json, onData, timeo
       } catch {
         /* ignore */
       }
-      for (const line of text.split(/\r?\n/)) {
+      const combined = partial + text
+      const lines = combined.split(/\r?\n/)
+      partial = lines.pop() || ''
+      for (const line of lines) {
         if (line.trim()) tail.push(line)
       }
       while (tail.length > 4000) tail.shift()
-      if (isErr) stderrText += text
+      if (isErr) {
+        stderrText += text
+        if (stderrText.length > STDERR_MAX) stderrText = stderrText.slice(-STDERR_MAX)
+      }
       if (onData) onData(text, isErr)
     }
 
@@ -611,26 +707,70 @@ export function extractErrors(lines, encoding, stderrText = '', exitCode = 0) {
 
 /* ------------------------------ 停止 / 日志 ------------------------------ */
 
-export function stopRun(root, { runId, projectId }) {
+/**
+ * 停止实例。**等到进程真的退出再返回**——原来 spawn 完 taskkill 就 unref + 立刻写
+ * stopped，daemon 的 close 事件随后又把记录改成 failed，状态来回翻转；面板看到
+ * "已停止"但进程还在跑（或反之）。
+ *
+ * starting 也纳入停止范围：daemon 还没来得及上报 pid 时被 stop，原来会被忽略，
+ * 于是「点了停止但服务还是起来了」。
+ */
+export async function stopRun(root, { runId, projectId, waitMs = 5000 }) {
   let recs = listRecords(root)
   if (runId) recs = recs.filter((r) => r.runId === runId)
   else if (projectId) recs = recs.filter((r) => r.projectId === projectId)
   else throw new Error('需要 runId 或 projectId')
 
-  const alive = recs.filter((r) => r.status === 'running' && isAlive(r.pid))
+  const candidates = recs.filter((r) => r.status === 'running' || r.status === 'starting')
   const results = []
-  for (const r of alive) {
+  for (const r of candidates) {
+    if (!r.pid) {
+      writeRecord(root, r.runId, { status: 'stopped', endedAt: new Date().toISOString() })
+      results.push({ runId: r.runId, pid: null, stopped: false, reason: '没有 pid（daemon 尚未上报）' })
+      continue
+    }
+    if (!isAlive(r.pid)) {
+      writeRecord(root, r.runId, { status: 'stale', endedAt: new Date().toISOString() })
+      results.push({ runId: r.runId, pid: r.pid, stopped: false, reason: '进程已不在' })
+      continue
+    }
+
+    // **先**标记 stopped，再发 kill：daemon 的 close 处理器会读到它并保留这个状态。
+    // 反过来（先 kill、等退出再写）会撞上读改写竞态：daemon 读到 running 后写入
+    // failed，把 stop 的结论覆盖掉——表现就是"点了停止，状态却显示失败"。
+    const markedAt = new Date().toISOString()
+    writeRecord(root, r.runId, { status: 'stopped', stoppedAt: markedAt })
+
     try {
       if (process.platform === 'win32') {
-        spawn('taskkill', ['/PID', String(r.pid), '/T', '/F'], { windowsHide: true }).unref()
+        await new Promise((resolve) => {
+          const child = spawn('taskkill', ['/PID', String(r.pid), '/T', '/F'], {
+            windowsHide: true,
+            stdio: 'ignore',
+          })
+          child.on('error', resolve)
+          child.on('close', resolve)
+        })
       } else {
         process.kill(r.pid, 'SIGTERM')
       }
-      writeRecord(root, r.runId, { status: 'stopped', endedAt: new Date().toISOString() })
-      results.push({ runId: r.runId, pid: r.pid, stopped: true })
     } catch (e) {
+      // 没杀掉：把状态还原，不能留下一个"已停止"其实还在跑的记录
+      writeRecord(root, r.runId, { status: 'running', stoppedAt: null, error: e.message })
       results.push({ runId: r.runId, pid: r.pid, stopped: false, error: e.message })
+      continue
     }
+
+    // 等它真的退出：kill 信号发出不等于进程已经消失
+    const deadline = Date.now() + waitMs
+    while (Date.now() < deadline && isAlive(r.pid)) await sleep(120)
+    const gone = !isAlive(r.pid)
+    writeRecord(root, r.runId, {
+      status: 'stopped',
+      endedAt: new Date().toISOString(),
+      ...(gone ? {} : { stopWarning: '进程在等待窗口内未退出' }),
+    })
+    results.push({ runId: r.runId, pid: r.pid, stopped: true, gone })
   }
   return results
 }
@@ -651,19 +791,54 @@ export function acquireBuildLock(root, id, task, { ttlMs = 30 * 60 * 1000, pid =
   const dir = join(statePaths(root).base, 'locks')
   mkdirSync(dir, { recursive: true })
   const p = join(dir, lockName(id, task))
-  if (existsSync(p)) {
-    try {
-      const info = JSON.parse(readFileSync(p, 'utf8'))
-      const fresh = Date.now() - statSync(p).mtimeMs < ttlMs
-      // pid:0 表示 detached 构建，占用状态交给 sweep 按记录判定
-      const alive = info.pid ? isAlive(info.pid) : true
-      if (fresh && alive) return { busy: true, path: p, holder: info }
-    } catch {
-      /* 损坏的锁文件视为过期 */
-    }
+  const body = JSON.stringify({ pid, id, task: task || null, at: Date.now() })
+
+  // 原子创建：existsSync → write 是 TOCTOU，两个进程会同时判定「可以拿锁」，
+  // 然后都写一份，跨进程去重就失效了。flag:'wx' 只有一个能成功。
+  try {
+    writeFileSync(p, body, { encoding: 'utf8', flag: 'wx' })
+    return { busy: false, path: p, holder: null }
+  } catch (e) {
+    if (e.code !== 'EEXIST') throw e
   }
-  writeFileSync(p, JSON.stringify({ pid, id, task: task || null, at: Date.now() }), 'utf8')
-  return { busy: false, path: p }
+
+  let info = null
+  try {
+    info = JSON.parse(readFileSync(p, 'utf8'))
+  } catch {
+    /* 损坏的锁文件：按过期处理 */
+  }
+  let fresh = true
+  try {
+    fresh = Date.now() - statSync(p).mtimeMs < ttlMs
+  } catch {
+    /* 已被释放 */
+  }
+
+  // 进程还活着的锁**绝不因为 TTL 被抢**：一个跑 40 分钟的 Maven 构建会被
+  // 30 分钟 TTL 当成过期锁覆盖，两个构建并发写同一个 target/。
+  // 只有 pid:0（宿主 detached，占用状态看运行记录）才按 mtime 判过期。
+  const alive = info && info.pid ? isAlive(info.pid) : Boolean(info) && fresh
+  if (info && alive) return { busy: true, path: p, holder: info }
+
+  try {
+    unlinkSync(p)
+  } catch {
+    /* 别人刚释放 */
+  }
+  try {
+    writeFileSync(p, body, { encoding: 'utf8', flag: 'wx' })
+    return { busy: false, path: p, holder: null }
+  } catch {
+    // 抢锁失败：对方在我们删除后立刻重建了锁，按占用返回
+    let holder = null
+    try {
+      holder = JSON.parse(readFileSync(p, 'utf8'))
+    } catch {
+      /* ignore */
+    }
+    return { busy: true, path: p, holder }
+  }
 }
 
 export function releaseBuildLock(root, id, task) {
@@ -757,11 +932,21 @@ export function gcState(root, { maxAgeDays = 14 } = {}) {
   const cutoff = Date.now() - maxAgeDays * 24 * 3600 * 1000
   const removed = { records: 0, logs: 0 }
 
-  const sweep = (dir, exts, checkRecord) => {
+  // 记录里还引用着的 runId：它们的日志哪怕很久没写也不能删——长期没输出的
+  // dev server 在 POSIX 上被 unlink 后，daemon 还在往已删除的文件句柄里写，
+  // 重启后日志就彻底丢了。
+  const liveRunIds = new Set()
+  for (const r of listRecords(root)) {
+    if (r.status === 'running' || r.status === 'starting') liveRunIds.add(r.runId)
+  }
+
+  const sweep = (dir, exts, mode) => {
     if (!existsSync(dir)) return
     for (const f of readdirSync(dir)) {
       if (!exts.some((e) => f.endsWith(e))) continue
       const p = join(dir, f)
+      const runId = f.replace(/\.spec\.json$|\.json$|\.tmp$|\.log$/, '')
+      if (mode === 'log' && liveRunIds.has(runId)) continue
       let mtimeMs
       try {
         mtimeMs = statSync(p).mtimeMs
@@ -769,19 +954,19 @@ export function gcState(root, { maxAgeDays = 14 } = {}) {
         continue
       }
       if (mtimeMs >= cutoff) continue
-      if (checkRecord) {
-        // 记录文件：running 状态保留（含删不掉的半截 JSON 之外的误判保护——
-        // 解析失败且过期的按垃圾处理）
+      if (mode === 'record') {
+        // running 永远保留；starting 超龄的已由 reconcileRecords 判 stale，
+        // 这里不再无条件留着（否则「CLI 写完 starting 就死」会永久占位）。
         try {
           const rec = JSON.parse(readFileSync(p, 'utf8'))
-          if (rec.status === 'running' || rec.status === 'starting') continue
+          if (rec.status === 'running') continue
         } catch {
           /* 解析失败：过期即删 */
         }
       }
       try {
         unlinkSync(p)
-        if (checkRecord) removed.records++
+        if (mode === 'record') removed.records++
         else removed.logs++
       } catch {
         /* 正被占用等，下次再试 */
@@ -789,22 +974,123 @@ export function gcState(root, { maxAgeDays = 14 } = {}) {
     }
   }
 
-  sweep(paths.runs, ['.json', '.spec.json', '.tmp'], true)
-  sweep(paths.logs, ['.log'], false)
+  sweep(paths.runs, ['.json', '.spec.json', '.tmp'], 'record')
+  sweep(paths.logs, ['.log'], 'log')
   return removed
 }
 
-export function readLogTail(root, runId, lines = 120) {
+/* ------------------------------ 日志读取 ------------------------------ */
+
+const LOG_TAIL_MAX_BYTES = 256 * 1024
+const LOG_CHUNK_MAX_BYTES = 128 * 1024
+
+/**
+ * 读日志。两种模式，CLI 与面板共用：
+ *  - 不传 offset：返回尾部 N 行 + 下一次增量读取的字节偏移（首屏）
+ *  - 传 offset：只返回该偏移之后新增的**完整行**（增量 tail，避免每秒重传整段）
+ *
+ * 两个容易踩的坑：
+ *  1. 起点落在任意字节上会切断多字节字符（CJK 变乱码）→ 回退到第一个换行再解码。
+ *  2. 增量模式只推进到最后一个换行 → 半行留到下次，渲染不会闪半个汉字。
+ */
+export function readLog(root, runId, { lines = 200, offset = null } = {}) {
   const rec = readRecord(root, runId)
   const path = rec?.logPath || join(statePaths(root).logs, `${runId}.log`)
-  if (!existsSync(path)) return { path, lines: [] }
+  if (!existsSync(path)) return { runId, path, offset: 0, lines: [], data: '', exists: false }
+
   const size = statSync(path).size
-  const maxBytes = Math.min(size, 256 * 1024)
+
+  if (offset != null) {
+    const from = Math.max(0, Math.min(Number(offset) || 0, size))
+    if (from >= size) return { runId, path, offset: size, lines: [], data: '', exists: true }
+    const len = Math.min(size - from, LOG_CHUNK_MAX_BYTES)
+    const fd = openSync(path, 'r')
+    const buf = Buffer.alloc(len)
+    try {
+      readSync(fd, buf, 0, len, from)
+    } finally {
+      closeSync(fd)
+    }
+    const chunk = buf.toString('utf8')
+    const nl = chunk.lastIndexOf('\n')
+    if (nl < 0) return { runId, path, offset: from, lines: [], data: '', exists: true }
+    const complete = chunk.slice(0, nl + 1)
+    return {
+      runId,
+      path,
+      offset: from + Buffer.byteLength(complete, 'utf8'),
+      lines: [],
+      data: complete,
+      exists: true,
+    }
+  }
+
+  const maxBytes = Math.min(size, LOG_TAIL_MAX_BYTES)
+  const start = Math.max(0, size - maxBytes)
   const fd = openSync(path, 'r')
   const buf = Buffer.alloc(maxBytes)
-  readSync(fd, buf, 0, maxBytes, Math.max(0, size - maxBytes))
-  closeSync(fd)
-  const text = buf.toString('utf8')
-  const all = text.split(/\r?\n/).filter((l) => l.length)
-  return { path, lines: all.slice(-lines) }
+  try {
+    readSync(fd, buf, 0, maxBytes, start)
+  } finally {
+    closeSync(fd)
+  }
+  // 起点不是 0 时，buf 首行可能是半行（甚至半个多字节字符）：丢掉它
+  const body = start > 0 ? buf.subarray(buf.indexOf(0x0a) + 1) : buf
+  const lastNl = buf.lastIndexOf(0x0a)
+  const nextOffset = lastNl >= 0 ? start + lastNl + 1 : size
+  const all = body.toString('utf8').split(/\r?\n/).filter((l) => l.length)
+  return { runId, path, offset: nextOffset, lines: all.slice(-Math.max(1, lines)), data: '', exists: true }
+}
+
+/** 只要尾部若干行（CLI status / logs 用） */
+export function readLogTail(root, runId, lines = 120) {
+  const r = readLog(root, runId, { lines })
+  return { path: r.path, lines: r.lines }
+}
+
+/* ------------------------------ 运行态快照 ------------------------------ */
+
+/**
+ * 面板与 CLI 共用的运行态快照。
+ *
+ * 唯一的 status 词汇表在这里：starting / running / exited / failed / stopped /
+ * timeout / stale。**不再有 lost**——之前面板自己写 lost、CLI 写 stale，
+ * 同一份记录两套说法，logs -f 还会对着 lost 永远等下去。
+ *
+ * heal=true 时顺手把「status=running 但进程已不在」的记录纠正成 stale，
+ * 只有真的不一致才写盘（正常轮询是零写入）。
+ */
+export function readStatus(root, { recentLimit = 20, heal = true, startingGraceMs = 120 * 1000 } = {}) {
+  const recs = listRecords(root)
+  const running = []
+  const healed = []
+  const now = Date.now()
+
+  for (const r of recs) {
+    if (r.status === 'starting') {
+      const started = Date.parse(r.startedAt || '')
+      if (!Number.isFinite(started) || now - started < startingGraceMs) continue
+      if (!heal) continue
+      const next = writeRecord(root, r.runId, { status: 'stale', endedAt: new Date().toISOString() })
+      Object.assign(r, next)
+      healed.push({ runId: r.runId, pid: r.pid || null })
+      continue
+    }
+    if (r.status !== 'running') continue
+    if (isAlive(r.pid)) {
+      running.push(r)
+      continue
+    }
+    if (!heal) continue
+    const next = writeRecord(root, r.runId, { status: 'stale', endedAt: r.endedAt || new Date().toISOString() })
+    Object.assign(r, next)
+    healed.push({ runId: r.runId, pid: r.pid || null })
+  }
+
+  const recent = recs
+    .filter((r) => r.status !== 'starting')
+    .sort((a, b) => String(b.startedAt).localeCompare(String(a.startedAt)))
+    .slice(0, Math.max(1, recentLimit))
+
+  return { running, recent, healed }
 }

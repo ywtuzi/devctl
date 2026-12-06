@@ -1,90 +1,108 @@
 /**
  * DevCTL 面板 —— Host 半。
  *
- * 性能设计：面板轮询的 /status 与 /preview、/projects 都在宿主进程内完成，
- * 不起子进程。实测每次 spawn node 要 ~300ms，而扫描本身只要 ~60ms。
- * 只有真正会改变状态的写操作（run / build / stop / exclude / include）才走 CLI，
- * 保证「面板执行」与「终端执行」是同一条路径。
+ * 边界（拆分后的约定）：
+ *  本文件只做三件事 —— HTTP 路由、DSH 宿主适配、缓存与并发控制。
+ *  项目识别 / 预演 / 运行态 / 日志 / git 全部来自 devctl 核心的公开接口（src/api.js）。
+ *  这里不复制核心逻辑；核心不在时明确报错，而不是拿一份陈旧副本硬跑。
+ *
+ * 性能设计：面板轮询的 /status、/logs、/projects、/preview 都在宿主进程内完成，
+ * 不起子进程（spawn 一个 node ≈ 300ms，扫描本身 ≈ 60ms）。只有会改变状态的写操作
+ * （run / build / stop / exclude / include / git 写操作）才走 CLI，保证「面板执行」
+ * 与「终端执行」是同一条路径。
  */
-import {
-  existsSync,
-  readdirSync,
-  readFileSync,
-  writeFileSync,
-  renameSync,
-  statSync,
-  openSync,
-  readSync,
-  closeSync,
-} from 'node:fs'
-import { join, dirname } from 'node:path'
-import { fileURLToPath, pathToFileURL } from 'node:url'
+import { existsSync } from 'node:fs'
+import { dirname, join, resolve, sep } from 'node:path'
 import { execFile, spawn } from 'node:child_process'
+import { resolveCore, loadCore, cliOfCore, MIN_API_VERSION } from './core.js'
 
 export const inject = ['webServer']
 
-const __dirname = dirname(fileURLToPath(import.meta.url))
 const API_PREFIX = '/devctl-api'
 const PROJECTS_TTL_MS = 2000
-const GC_INTERVAL_MS = 10 * 60 * 1000
+const HOUSEKEEP_INTERVAL_MS = 6 * 3600 * 1000
+const GIT_DETAIL_TTL_MS = 30 * 1000
+const GIT_LOG_TTL_MS = 5 * 60 * 1000
+const BUILD_LOCK_TTL_MS = 60 * 1000
+const MAX_BODY_BYTES = 1024 * 1024
+const GIT_DETAIL_CACHE_MAX = 8
+const GIT_LOG_CACHE_MAX = 200
 
-/* ---------------------------- 路径解析 ---------------------------- */
+/* ---------------------------- HTTP 基础设施 ---------------------------- */
 
-function findRootFrom(start, maxHops = 5) {
-  let dir = start
-  for (let i = 0; i < maxHops; i++) {
-    if (existsSync(join(dir, 'devctl.config.json'))) return dir.replace(/\\/g, '/')
-    const parent = dirname(dir)
-    if (parent === dir) break
-    dir = parent
-  }
-  return null
+function send(res, status, data) {
+  res.statusCode = status
+  res.setHeader('content-type', 'application/json; charset=utf-8')
+  res.setHeader('cache-control', 'no-store')
+  res.end(JSON.stringify(data))
 }
 
-function resolveRootBase(ctx, config) {
-  if (config && config.root) return String(config.root).replace(/\\/g, '/')
+/** 读请求体：有上限、坏 JSON 直接 400（不再静默当成 {} 掩盖客户端错误） */
+async function readBody(req) {
+  const chunks = []
+  let size = 0
+  for await (const chunk of req) {
+    size += chunk.length
+    if (size > MAX_BODY_BYTES) {
+      const err = new Error('请求体过大（上限 1MB）')
+      err.statusCode = 413
+      throw err
+    }
+    chunks.push(chunk)
+  }
+  const text = Buffer.concat(chunks).toString('utf8')
+  if (!text) return {}
+  try {
+    return JSON.parse(text)
+  } catch {
+    const err = new Error('请求体不是合法 JSON')
+    err.statusCode = 400
+    throw err
+  }
+}
+
+/**
+ * 同源校验：handler 路由拿的是原始 req，宿主不做鉴权。
+ * 浏览器里的任意网页都能用「简单请求」打到 127.0.0.1:3080，因此：
+ *  - Origin 存在时必须与 Host 一致（挡住跨站表单/简单请求）
+ *  - POST 必须声明 content-type: application/json（触发 CORS 预检）
+ */
+function sameOrigin(req) {
+  const origin = req.headers.origin
+  if (!origin) return true
+  try {
+    return new URL(origin).host === String(req.headers.host || '')
+  } catch {
+    return false
+  }
+}
+
+function isJsonPost(req, method) {
+  if (method === 'GET' || method === 'HEAD') return true
+  return /^application\/json\b/i.test(String(req.headers['content-type'] || ''))
+}
+
+/* ---------------------------- 工具 ---------------------------- */
+
+function resolveBase(ctx, cfg) {
+  if (cfg.root) return String(cfg.root).replace(/\\/g, '/')
   try {
     const wd = ctx.get('workingDirectory')
-    if (wd && wd.defaultDirectory) return wd.defaultDirectory
+    if (wd && wd.defaultDirectory) return String(wd.defaultDirectory).replace(/\\/g, '/')
   } catch {
     /* 服务不可用时回退 */
   }
-  return process.cwd()
+  return process.cwd().replace(/\\/g, '/')
 }
 
-function resolveCli(root, config) {
-  if (config && config.cliPath && existsSync(config.cliPath)) return config.cliPath
-  const candidates = [
-    // 1) 同仓签出（开发状态）：本文件在 <repo>/dsh-plugin/ 下。
-    //    优先于 vendor 副本，避免仓库更新后面板还在跑旧逻辑。
-    //    必须同时看到 ../src 与 ../package.json(name=devctl)，
-    //    否则独立安装时 node_modules 里相邻包的 bin/devctl.js 会被误认。
-    existsSync(join(__dirname, '..', 'src', 'config.js')) &&
-      (() => {
-        try {
-          return JSON.parse(readFileSync(join(__dirname, '..', 'package.json'), 'utf8')).name === 'devctl'
-        } catch {
-          return false
-        }
-      })()
-      ? join(__dirname, '..', 'bin', 'devctl.js')
-      : null,
-    // 2) 工作区里已有 devctl
-    join(root, 'devctl', 'bin', 'devctl.js'),
-    join(root, 'bin', 'devctl.js'),
-    // 3) 插件自带的 CLI 副本（scripts/vendor.mjs 生成）——独立安装时唯一可用的一条
-    join(__dirname, 'vendor', 'bin', 'devctl.js'),
-  ]
-  for (const p of candidates) {
-    if (existsSync(p)) return p
-  }
-  return null
+function clip(n, min, max, fallback) {
+  const v = Number(n)
+  if (!Number.isFinite(v)) return fallback
+  return Math.min(Math.max(Math.trunc(v), min), max)
 }
-
-/* ---------------------------- 子进程（写操作专用） ---------------------------- */
 
 function runCli(cli, root, args, timeoutMs = 60000) {
-  return new Promise((resolve, reject) => {
+  return new Promise((resolvePromise, reject) => {
     execFile(
       process.execPath,
       [cli, '--root', root, ...args],
@@ -95,7 +113,7 @@ function runCli(cli, root, args, timeoutMs = 60000) {
           return reject(new Error(detail.slice(0, 2000) || 'devctl 执行失败'))
         }
         try {
-          resolve(JSON.parse(stdout))
+          resolvePromise(JSON.parse(stdout))
         } catch {
           reject(new Error(`devctl 输出不是 JSON: ${String(stdout).slice(0, 400)}`))
         }
@@ -104,389 +122,268 @@ function runCli(cli, root, args, timeoutMs = 60000) {
   })
 }
 
-/* ---------------------------- 宿主内模块 ---------------------------- */
-
-let modsCache = null
-
-/**
- * 源码版本号：优先取 src 同级 package.json 的 version，
- * 再叠加所有文件的 mtime。只用 mtime 的问题是 npm install / robocopy
- * 之类会把 mtime 重置成同一个值，缓存失效机制随之失灵；
- * 内容变了 version 或 mtime 至少有一个会变，双保险。
- */
-async function srcVersion(srcDir) {
-  let ver = ''
-  try {
-    const pkg = JSON.parse(readFileSync(join(dirname(srcDir), 'package.json'), 'utf8'))
-    ver = String(pkg.version || '')
-  } catch {
-    /* 无 package.json 时只用 mtime */
-  }
-  let max = 0
-  const walk = (dir) => {
-    let entries
-    try {
-      entries = readdirSync(dir, { withFileTypes: true })
-    } catch {
-      return
-    }
-    for (const e of entries) {
-      const p = join(dir, e.name)
-      if (e.isDirectory()) walk(p)
-      else {
-        try {
-          max = Math.max(max, statSync(p).mtimeMs)
-        } catch {
-          /* 忽略不可读文件 */
-        }
-      }
-    }
-  }
-  walk(srcDir)
-  return `${ver}@${Math.round(max)}`
-}
-
-async function loadMods(cli) {
-  const srcDir = join(dirname(dirname(cli)), 'src')
-  const ver = await srcVersion(srcDir)
-  if (modsCache && modsCache.dir === srcDir && modsCache.ver === ver) return modsCache.value
-  const url = (f) => `${pathToFileURL(join(srcDir, f)).href}?v=${ver}`
-  const [configMod, scanMod, planMod, runnerMod, gitMod] = await Promise.all([
-    import(url('config.js')),
-    import(url('scan.js')),
-    import(url('plan.js')),
-    import(url('runner.js')),
-    import(url('git.js')),
-  ])
-  modsCache = { dir: srcDir, ver, value: { configMod, scanMod, planMod, runnerMod, gitMod } }
-  return modsCache.value
-}
-
-let projectsCache = null
-let gitDetailCache = null
-// 分支提交记录缓存：key = `<projectId>|<branch>`，5 分钟 TTL（只读事实，可短存）
-const gitLogCache = new Map()
-
-const toWire = (p) => ({
-  id: p.id,
-  displayName: p.displayName,
-  packageName: p.packageName || null,
-  kind: p.kind,
-  type: p.type,
-  runnable: p.runnable,
-  node: p.node,
-  version: p.version || null,
-  modules: p.modules || [],
-  profiles: p.profiles || [],
-  basePort: p.basePort,
-  tasks: Object.entries(p.tasks || {}).map(([k, t]) => ({
-    name: k,
-    kind: t.kind,
-    section: t.section || null,
-    label: t.label || null,
-    platform: t.platform || null,
-    action: t.action || null,
-    detail: t.detail || null,
-    note: t.note || null,
-  })),
-  warnings: p.warnings || [],
-})
-
-const summarize = (projects) => ({
-  total: projects.length,
-  runnable: projects.filter((p) => p.runnable).length,
-  maven: projects.filter((p) => p.kind === 'maven' || p.kind === 'mixed').length,
-  node: projects.filter((p) => p.kind === 'node' || p.kind === 'mixed').length,
-  withWarnings: projects.filter((p) => (p.warnings || []).length).length,
-})
-
-/** 扫描（宿主内，带 2 秒缓存） */
-async function getScan(root, cli, { force = false } = {}) {
-  const now = Date.now()
-  if (
-    !force &&
-    projectsCache &&
-    projectsCache.root === root &&
-    now - projectsCache.at < PROJECTS_TTL_MS
-  ) {
-    return projectsCache.value
-  }
-  const { configMod, scanMod } = await loadMods(cli)
-  const config = configMod.loadConfig(root)
-  const { projects, excluded } = scanMod.scanDetailed(root, config)
-  const value = { config, projects, excluded }
-  projectsCache = { at: now, root, value }
-  return value
-}
-
-/** 运行态：直接读 .devctl/runs，不起子进程（实测 340ms → 1ms） */
-function readStatus(root) {
-  const dir = join(root, '.devctl', 'runs')
-  const running = []
-  const recent = []
-  if (!existsSync(dir)) return { running, recent }
-
-  const isAlive = (pid) => {
-    if (!pid) return false
-    try {
-      process.kill(pid, 0)
-      return true
-    } catch (e) {
-      return e.code === 'EPERM'
-    }
-  }
-
-  const recs = []
-  for (const f of readdirSync(dir)) {
-    if (!f.endsWith('.json') || f.endsWith('.spec.json')) continue
-    try {
-      recs.push(JSON.parse(readFileSync(join(dir, f), 'utf8')))
-    } catch {
-      /* 跳过损坏记录 */
-    }
-  }
-  for (const r of recs) {
-    if (r.status !== 'running') continue
-    if (isAlive(r.pid)) {
-      running.push(r)
-    } else {
-      // daemon 被强杀 / 机器重启后记录会永远停在 running。
-      // 回写为 lost，recent 列表里的状态才和事实一致。
-      r.status = 'lost'
-      r.endedAt = r.endedAt || new Date().toISOString()
-      try {
-        const tmp = join(dir, `${r.runId}.lost.tmp`)
-        writeFileSync(tmp, JSON.stringify(r, null, 2), 'utf8')
-        renameSync(tmp, join(dir, f))
-      } catch {
-        /* 回写失败不影响本次返回 */
-      }
-    }
-  }
-  recent.push(
-    ...recs
-      .filter((r) => r.status !== 'starting')
-      .sort((a, b) => String(b.startedAt).localeCompare(String(a.startedAt)))
-      .slice(0, 20)
-  )
-  return { running, recent }
-}
-
-/**
- * 日志读取。两种模式：
- *  - 不传 offset：返回尾部 N 行 + 当前字节偏移（首屏）
- *  - 传 offset：只返回该偏移之后新增的完整行（增量 tail，避免每秒重传）
- * 增量模式只推进到最后一个换行符，避免把多字节字符切成两半。
- */
-function readLog(root, runId, { lines = 200, offset = null } = {}) {
-  const p = join(root, '.devctl', 'logs', `${runId}.log`)
-  if (!existsSync(p)) return { runId, path: p, offset: 0, lines: [], data: '' }
-  const size = statSync(p).size
-
-  if (offset != null) {
-    if (offset >= size) return { runId, path: p, offset: size, lines: [], data: '' }
-    const len = Math.min(size - offset, 128 * 1024)
-    const fd = openSync(p, 'r')
-    const buf = Buffer.alloc(len)
-    readSync(fd, buf, 0, len, offset)
-    closeSync(fd)
-    const chunk = buf.toString('utf8')
-    const nl = chunk.lastIndexOf('\n')
-    if (nl < 0) return { runId, path: p, offset, lines: [], data: '' }
-    const complete = chunk.slice(0, nl + 1)
-    return {
-      runId,
-      path: p,
-      offset: offset + Buffer.byteLength(complete, 'utf8'),
-      lines: [],
-      data: complete,
-    }
-  }
-
-  const maxBytes = Math.min(size, 256 * 1024)
-  const start = Math.max(0, size - maxBytes)
-  const fd = openSync(p, 'r')
-  const buf = Buffer.alloc(maxBytes)
-  readSync(fd, buf, 0, maxBytes, start)
-  closeSync(fd)
-  // 起点落在任意字节上可能切断多字节字符（CJK 乱码），回退到第一个换行再解码
-  const body = start > 0 ? buf.slice(buf.indexOf(0x0a) + 1) : buf
-  const all = body.toString('utf8').split(/\r?\n/).filter((l) => l.length)
-  const lastNl = buf.lastIndexOf(0x0a)
-  const nextOffset = lastNl >= 0 ? start + lastNl + 1 : size
-  return { runId, path: p, offset: nextOffset, lines: all.slice(-lines), data: '' }
-}
-
-/* ---------------------------- HTTP ---------------------------- */
-
-function send(res, status, data) {
-  res.statusCode = status
-  res.setHeader('content-type', 'application/json; charset=utf-8')
-  res.setHeader('cache-control', 'no-store')
-  res.end(JSON.stringify(data))
-}
-
-async function readBody(req) {
-  const chunks = []
-  for await (const chunk of req) chunks.push(chunk)
-  const text = Buffer.concat(chunks).toString('utf8')
-  if (!text) return {}
-  try {
-    return JSON.parse(text)
-  } catch {
-    return {}
-  }
-}
-
 export function apply(ctx, config) {
   const cfg = config || {}
 
-  // root 惰性解析：apply() 只执行一次，但 DSH 可能在会话中切换工作目录。
-  // 每次请求重新解析（几次 existsSync，<1ms），解析结果与上次相同时复用缓存。
-  let targetsCache = null
-  const resolveTargets = () => {
-    const base = resolveRootBase(ctx, cfg)
-    const key = base
-    if (targetsCache && targetsCache.key === key) return targetsCache.value
-    let root = base
-    const cli = resolveCli(root, cfg)
-    // DSH 的默认工作目录可能不是用户的工作区（例如 tray 目录）。
-    // 如果那里没有 devctl.config.json，就从 CLI 自身位置向上找真正的仓库根。
-    if (cli && !existsSync(join(root, 'devctl.config.json'))) {
-      const found = findRootFrom(dirname(cli))
-      if (found) root = found
-    }
-    const value = { root, cli }
-    targetsCache = { key, value }
-    return value
-  }
-  resolveTargets()
+  /* ---------------- 核心解析：每请求重解析（工作目录可能切换） ---------------- */
 
-  // 打包去重：进程内锁挡住「spawn 到记录写盘」那约 1 秒的空窗
-  const buildLocks = new Map()
-  const LOCK_TTL_MS = 60000
-  const takeBuildLock = (id, task) => {
-    const key = `${id}|${task || '*'}`
+  let targetsCache = null
+  let targetsKey = ''
+
+  const getTargets = async () => {
+    const base = resolveBase(ctx, cfg)
+    const key = [base, cfg.root || '', cfg.corePath || '', cfg.cliPath || ''].join('|')
+    if (!targetsCache || targetsKey !== key) {
+      const target = resolveCore({ config: cfg, root: base })
+      targetsCache = { base, target }
+      targetsKey = key
+    }
+    const { target } = targetsCache
+    let api = null
+    let coreError = null
+    if (target.dir) {
+      try {
+        api = await loadCore(target)
+      } catch (e) {
+        coreError = e
+      }
+    }
+    // 工作区根：显式配置 > 从 DSH 工作目录向上找 devctl.config.json > 工作目录
+    let root = base
+    if (cfg.root) root = String(cfg.root).replace(/\\/g, '/')
+    else if (api) root = api.findRoot(base) || base
+    return { base, root, coreDir: target.dir, coreSource: target.source, cli: target.cli, tried: target.tried, api, coreError }
+  }
+
+  /* ---------------- 缓存（全部按 root 隔离，避免多个工作区串味） ---------------- */
+
+  let scanCache = null
+  let scanInFlight = null
+
+  async function getScan(root, api, { force = false } = {}) {
     const now = Date.now()
-    for (const [k, at] of buildLocks) if (now - at > LOCK_TTL_MS) buildLocks.delete(k)
-    if (buildLocks.has(key)) return { key, busy: true }
+    if (!force && scanCache && scanCache.root === root && now - scanCache.at < PROJECTS_TTL_MS) return scanCache.value
+    if (scanInFlight && scanInFlight.root === root) return scanInFlight.promise
+    const promise = (async () => {
+      try {
+        const loaded = api.loadConfig(root)
+        const { projects, excluded } = api.scanDetailed(root, loaded)
+        scanCache = { at: Date.now(), root, value: { config: loaded, projects, excluded } }
+        return scanCache.value
+      } finally {
+        scanInFlight = null
+      }
+    })()
+    scanInFlight = { root, promise }
+    return promise
+  }
+
+  const invalidateScan = () => {
+    scanCache = null
+  }
+
+  const gitDetailCache = new Map()
+  const gitLogCache = new Map()
+
+  const gitDetailGet = (key) => {
+    const hit = gitDetailCache.get(key)
+    if (!hit) return null
+    if (Date.now() - hit.at > GIT_DETAIL_TTL_MS) {
+      gitDetailCache.delete(key)
+      return null
+    }
+    return hit.value
+  }
+  const gitDetailSet = (key, value) => {
+    gitDetailCache.set(key, { at: Date.now(), value })
+    while (gitDetailCache.size > GIT_DETAIL_CACHE_MAX) {
+      gitDetailCache.delete(gitDetailCache.keys().next().value)
+    }
+  }
+  const gitLogGet = (key) => {
+    const hit = gitLogCache.get(key)
+    if (!hit) return null
+    if (Date.now() - hit.at > GIT_LOG_TTL_MS) {
+      gitLogCache.delete(key)
+      return null
+    }
+    return hit.value
+  }
+  const gitLogSet = (key, value) => {
+    gitLogCache.set(key, { at: Date.now(), value })
+    // 只读缓存也要有上限：长会话里展开几十个分支，不淘汰就会一直涨
+    while (gitLogCache.size > GIT_LOG_CACHE_MAX) {
+      gitLogCache.delete(gitLogCache.keys().next().value)
+    }
+  }
+  const invalidateGit = () => {
+    gitDetailCache.clear()
+    gitLogCache.clear()
+  }
+
+  // 家园清理节流：放在 apply 作用域（原来在 handler 里，每次请求都重置，等于每 3 秒全量扫一遍）
+  let lastHousekeepAt = 0
+  const maybeHousekeep = (root, api) => {
+    if (Date.now() - lastHousekeepAt < HOUSEKEEP_INTERVAL_MS) return
+    lastHousekeepAt = Date.now()
+    try {
+      api.housekeep(root)
+    } catch {
+      /* 清理失败不影响业务 */
+    }
+  }
+
+  // 进程内构建锁：只覆盖「spawn 到 CLI 拿到文件锁」这段窗口，handle 结束即释放。
+  // 跨进程去重由核心的文件锁负责（CLI 会用 DEVCTL_ADOPT_LOCK=1 接管）。
+  const buildLocks = new Map()
+  const takeBuildLock = (key) => {
+    const now = Date.now()
+    for (const [k, at] of buildLocks) if (now - at > BUILD_LOCK_TTL_MS) buildLocks.delete(k)
+    if (buildLocks.has(key)) return false
     buildLocks.set(key, now)
-    return { key, busy: false }
+    return true
+  }
+
+  function previewOf(api, op, body, msg) {
+    const p = api.gitCommandPreview
+    switch (op) {
+      case 'fetch':
+        return p.fetch(body.remote || null)
+      case 'pull':
+        return p.pull()
+      case 'switch':
+        return p.switch(body.branch)
+      case 'update':
+        return p.update(body.branch, body.remote || 'origin')
+      case 'delete':
+        return p.delete(body.branch, body.force === true)
+      case 'merge':
+        return p.merge(body.branch)
+      case 'merge-abort':
+        return p['merge-abort']()
+      case 'commit':
+        return p.commit(msg)
+      case 'push':
+        return p.push()
+      default:
+        return ''
+    }
   }
 
   const handler = async (req, res) => {
-    let lastGcAt = 0
-    const maybeGc = (root) => {
-      if (Date.now() - lastGcAt < GC_INTERVAL_MS) return
-      lastGcAt = Date.now()
-      try {
-        const gcState = modsCache ? modsCache.value.runnerMod.gcState : null
-        if (gcState) gcState(root)
-      } catch {
-        /* 清理失败不影响业务 */
-      }
-    }
-
-    let pathname = API_PREFIX
+    let url
     try {
-      pathname = new URL(req.url || '/', 'http://localhost').pathname
+      url = new URL(req.url || '/', 'http://localhost')
     } catch {
-      /* 解析失败按空动作处理 */
+      return send(res, 400, { error: '非法 URL' })
     }
-    const action = pathname.slice(API_PREFIX.length).replace(/^\/+/, '')
     const method = String(req.method || 'GET').toUpperCase()
-    const url = new URL(req.url || '/', 'http://localhost')
-    const { root, cli } = resolveTargets()
 
-    if (!cli) {
-      return send(res, 500, {
-        error: `未找到 devctl CLI。请在插件配置里设置 cliPath，或确认 ${root}/devctl/bin/devctl.js 存在。`,
+    if (!sameOrigin(req)) return send(res, 403, { error: '跨源请求被拒绝' })
+    if (!isJsonPost(req, method)) return send(res, 415, { error: 'POST 需要 content-type: application/json' })
+
+    const action = url.pathname.slice(API_PREFIX.length).replace(/^\/+/, '')
+
+    let targets
+    try {
+      targets = await getTargets()
+    } catch (e) {
+      return send(res, 500, { error: String((e && e.message) || e) })
+    }
+    const { root, coreDir, coreSource, cli, tried, api, coreError } = targets
+
+    // /config 是诊断端点：即使核心没找到也返回 200，面板/人工排查时能直接看到找过哪些位置
+    if (action === 'config' && method === 'GET') {
+      return send(res, 200, {
         root,
+        cli: cli || null,
+        core: coreDir || null,
+        coreSource: coreSource || null,
+        apiVersion: api ? api.API_VERSION : null,
+        coreVersion: api ? api.VERSION : null,
+        minApiVersion: MIN_API_VERSION,
+        coreError: coreError ? String(coreError.message || coreError) : null,
+        tried: tried.map((t) => ({ source: t.source, dir: t.dir })),
+      })
+    }
+
+    if (!api) {
+      return send(res, 503, {
+        error:
+          '未找到 devctl 核心。安装 devctl（npm 包 / 与插件同仓签出 / 构建产物里的 vendor）' +
+          '或在插件配置里设置 corePath（见 README「安装」）。',
+        root,
+        minApiVersion: MIN_API_VERSION,
+        coreError: coreError ? String(coreError.message || coreError) : null,
+        tried: tried.map((t) => `${t.source}: ${t.dir}`),
       })
     }
 
     try {
-      if (action === 'config' && method === 'GET') {
-        return send(res, 200, { root, cli })
-      }
-
-      // 用系统默认编辑器打开 devctl.config.json（面板 ⚙ 按钮）
       if (action === 'open-config' && method === 'POST') {
         const file = join(root, 'devctl.config.json')
-        if (!existsSync(file)) {
-          return send(res, 404, { error: `配置文件不存在: ${file}` })
-        }
+        if (!existsSync(file)) return send(res, 404, { error: `配置文件不存在: ${file}` })
+        // 不再用 cmd /c + 手工拼引号（路径里有引号就能破坏结构）
         if (process.platform === 'win32') {
-          // start 是 cmd 内建命令，必须走 cmd /c；引号手工拼 + verbatim，
-          // 避免 node 的参数转义规则和 cmd 自己的解析规则互相打架
-          spawn(process.env.Comspec || 'cmd.exe', ['/c', `start "" "${file}"`], {
+          spawn('explorer.exe', [file], { detached: true, stdio: 'ignore' }).unref()
+        } else {
+          spawn(process.platform === 'darwin' ? 'open' : 'xdg-open', [file], {
             detached: true,
             stdio: 'ignore',
-            windowsVerbatimArguments: true,
           }).unref()
-        } else {
-          const opener = process.platform === 'darwin' ? 'open' : 'xdg-open'
-          spawn(opener, [file], { detached: true, stdio: 'ignore' }).unref()
         }
         return send(res, 200, { opened: true, file })
       }
 
       if (action === 'projects' && method === 'GET') {
         try {
-          const { projects, excluded } = await getScan(root, cli)
-          const { gitMod } = await loadMods(cli)
-          // Tier 0 分支速览：直读 .git/HEAD，17 仓 ~4ms，可以随热路径走
+          const { projects, excluded } = await getScan(root, api)
+          // Tier 0 分支速览：直读 .git/HEAD，零 spawn
           const branches = {}
           for (const p of projects) {
-            const b = gitMod.readBranchFast(p.absPath)
+            const b = api.readBranchFast(p.absPath)
             if (b) branches[p.id] = b
           }
           return send(res, 200, {
             root,
-            summary: summarize(projects),
-            projects: projects.map(toWire),
+            summary: api.summarize(projects),
+            projects: projects.map(api.toWireProject),
             excluded,
             gitBranches: branches,
           })
         } catch (e) {
-          // 宿主内失败时退回子进程，保证仍能用；留一条日志便于排查版本不一致
+          // 宿主内失败时退回子进程，保证仍可用；留日志便于排查版本不一致
           console.warn('[devctl-panel] 宿主内扫描失败，回退 CLI 子进程:', (e && e.message) || e)
+          if (!cli) throw e
           const data = await runCli(cli, root, ['list', '--json'])
           return send(res, 200, { root, ...data })
         }
       }
 
       if (action === 'status' && method === 'GET') {
-        maybeGc(root)
-        const status = readStatus(root)
-        // 释放可以放手的构建锁：宿主 detached 构建结束后，锁由这里按记录状态回收
+        maybeHousekeep(root, api)
+        const status = api.readStatus(root, { recentLimit: 20 })
         try {
-          const { runnerMod } = modsCache ? modsCache.value : {}
-          if (runnerMod) {
-            runnerMod.sweepBuildLocks(root, (id, task) =>
-              status.running.some((r) => r.projectId === id && (!task || r.task === task || task === null))
-            )
-          }
+          // 释放宿主 detached 构建留下的 pid:0 锁（按运行记录判定）
+          api.sweepBuildLocks(root, (id, task) =>
+            status.running.some((r) => r.projectId === id && r.task === task)
+          )
         } catch {
           /* 锁回收失败不影响业务 */
         }
-        return send(res, 200, { root, ...status })
+        return send(res, 200, { root, running: status.running, recent: status.recent, healed: status.healed })
       }
 
       if (action === 'logs' && method === 'GET') {
         const runId = url.searchParams.get('runId')
-        // runId 会拼进文件路径，必须先校验，否则 ..%2F 可穿越读任意 .log 文件
-        if (!runId || !/^[A-Za-z0-9_.-]+$/.test(runId)) {
-          return send(res, 400, { error: '非法 runId' })
-        }
-        const lines = Number(url.searchParams.get('lines') || 200)
+        if (!api.isSafeRunId(runId)) return send(res, 400, { error: '非法 runId' })
         const rawOffset = url.searchParams.get('offset')
         const offset = rawOffset === null ? null : Number(rawOffset)
         return send(
           res,
           200,
-          readLog(root, runId, {
-            lines: Math.min(Math.max(lines, 1), 2000),
+          api.readLog(root, runId, {
+            lines: clip(url.searchParams.get('lines') ?? 200, 1, 2000, 200),
             offset: Number.isFinite(offset) ? offset : null,
           })
         )
@@ -496,166 +393,197 @@ export function apply(ctx, config) {
         const body = await readBody(req)
         if (!body.id) return send(res, 400, { error: '缺少 id' })
         try {
-          const { config: loaded, projects } = await getScan(root, cli)
-          const plan = await loadMods(cli).then((m) =>
-            m.planMod.buildPlan({
-              root,
-              config: loaded,
-              id: body.id,
-              taskName: body.task,
-              module: body.module || null,
-              profile: body.profile || null,
-              projects,
-            })
-          )
+          const { config: loaded, projects } = await getScan(root, api)
+          const plan = await api.buildPlan({
+            root,
+            config: loaded,
+            id: body.id,
+            taskName: body.task,
+            module: body.module || null,
+            profile: body.profile || null,
+            projects,
+          })
           return send(res, 200, plan)
         } catch (e) {
-          // 退回子进程：直接跑 bin/plan.js；同样留日志
           console.warn('[devctl-panel] 宿主内预演失败，回退 plan.js 子进程:', (e && e.message) || e)
+          if (!cli) throw e
           const args = [body.id]
           if (body.task) args.push(body.task)
           if (body.module) args.push('--module', body.module)
           if (body.profile) args.push('--profile', body.profile)
-          const data = await runCli(join(dirname(cli), 'plan.js'), root, args, 30000).catch(() => null)
-          if (data) return send(res, 200, data)
-          return send(res, 500, { error: String(e.message || e) })
+          const data = await runCli(join(dirname(cli), 'plan.js'), root, args, 30000)
+          return send(res, 200, data)
         }
       }
 
       if (action === 'run' && method === 'POST') {
         const body = await readBody(req)
         if (!body.id) return send(res, 400, { error: '缺少 id' })
+        if (!api.isSafeProjectId(body.id)) return send(res, 400, { error: '非法 id' })
         const args = ['run', body.id]
-        if (body.task) args.push(body.task)
+        if (body.task) args.push(String(body.task).slice(0, 200))
         args.push('--json')
         const data = await runCli(cli, root, args, 120000)
-        projectsCache = null
+        invalidateScan()
         return send(res, 200, data)
       }
 
       if (action === 'build' && method === 'POST') {
         const body = await readBody(req)
         if (!body.id) return send(res, 400, { error: '缺少 id' })
+        if (!api.isSafeProjectId(body.id)) return send(res, 400, { error: '非法 id' })
 
-        const lock = takeBuildLock(body.id, body.task)
-        if (lock.busy) {
+        const { projects } = await getScan(root, api)
+        const project = projects.find((p) => p.id === body.id)
+        if (!project) return send(res, 404, { error: `项目不存在: ${body.id}` })
+
+        // 必须先把任务名解析出来：宿主与 CLI 用同一个任务名，文件锁才是同一把
+        // （原来 body.task 缺省时宿主按 "*" 加锁、CLI 按真实任务名接管，两把锁互不认得）
+        let task
+        try {
+          task = api.selectTask(project, { name: body.task || null, kind: 'build' })
+        } catch (e) {
+          return send(res, 400, { error: String(e.message || e) })
+        }
+        if (!task) return send(res, 400, { error: `项目 "${body.id}" 没有构建任务` })
+        if (task.kind !== 'build') {
+          return send(res, 400, { error: `任务 "${task.name}" 不是构建任务（kind=${task.kind}）` })
+        }
+        const taskName = task.name
+
+        const key = `${root}|${body.id}|${taskName}`
+        if (!takeBuildLock(key)) {
           return send(res, 200, { started: false, busy: true, id: body.id, reason: 'lock' })
         }
-
-        // 跨进程文件锁：挡住「另一个 DSH 窗口 / 终端里已在构建」的情况
-        let fileLock = null
+        let lockHeld = false
         try {
-          const { runnerMod } = await loadMods(cli)
-          fileLock = runnerMod.acquireBuildLock(root, body.id, body.task, { pid: 0 })
+          // 跨进程文件锁：挡住「另一个 DSH 窗口 / 终端里已在构建」
+          const fileLock = api.acquireBuildLock(root, body.id, taskName, { pid: 0 })
           if (fileLock.busy) {
-            buildLocks.delete(lock.key)
             return send(res, 200, {
-              started: false, busy: true, id: body.id, reason: 'cross-process lock',
+              started: false,
+              busy: true,
+              id: body.id,
+              reason: 'cross-process lock',
+              holder: fileLock.holder || null,
             })
           }
-        } catch {
-          /* 加锁失败不阻塞构建（老版本 CLI 无此能力时回退旧行为） */
-        }
+          lockHeld = true
 
-        try {
-          const { running } = readStatus(root)
-          const dup = running.find(
-            (r) => r.projectId === body.id && (!body.task || r.task === body.task)
-          )
+          const { running } = api.readStatus(root)
+          const dup = running.find((r) => r.projectId === body.id && r.task === taskName)
           if (dup) {
-            buildLocks.delete(lock.key)
-            if (fileLock) {
-              try {
-                const { runnerMod } = await loadMods(cli)
-                runnerMod.releaseBuildLock(root, body.id, body.task)
-              } catch { /* ignore */ }
-            }
-            return send(res, 200, { started: false, busy: true, id: body.id, runId: dup.runId })
+            api.releaseBuildLock(root, body.id, taskName)
+            lockHeld = false
+            return send(res, 200, { started: false, busy: true, id: body.id, runId: dup.runId, reason: 'running' })
           }
-        } catch {
-          /* 状态读取失败不阻塞构建 */
-        }
 
-        const args = [cli, '--root', root, 'build', body.id]
-        if (body.task) args.push(body.task)
-        if (body.module) args.push('--module', body.module)
-        if (body.profile) args.push('--profile', body.profile)
-        const child = spawn(process.execPath, args, {
-          detached: true,
-          stdio: 'ignore',
-          windowsHide: true,
-          // CLI 看到这个标记会把宿主的 pid:0 锁接管成自己的 pid，
-          // 避免 CLI 一启动就撞上宿主刚拿的锁
-          env: { ...process.env, DEVCTL_ADOPT_LOCK: '1' },
-        })
-        child.unref()
-        return send(res, 200, { started: true, id: body.id })
+          const args = [cli, '--root', root, 'build', body.id, taskName]
+          if (body.module) args.push('--module', String(body.module).slice(0, 200))
+          if (body.profile) args.push('--profile', String(body.profile).slice(0, 200))
+          const child = spawn(process.execPath, args, {
+            detached: true,
+            stdio: 'ignore',
+            windowsHide: true,
+            // CLI 看到这个标记会把宿主的 pid:0 锁接管成自己的 pid
+            env: { ...process.env, DEVCTL_ADOPT_LOCK: '1' },
+          })
+          child.on('error', (e) => {
+            console.warn('[devctl-panel] 构建子进程启动失败:', (e && e.message) || e)
+            try {
+              api.releaseBuildLock(root, body.id, taskName)
+            } catch {
+              /* ignore */
+            }
+          })
+          child.on('exit', () => {
+            // CLI 正常结束时会自己释放锁；这里兜底进程早退/被杀留下的 pid:0 锁
+            try {
+              api.releaseBuildLock(root, body.id, taskName)
+            } catch {
+              /* ignore */
+            }
+          })
+          child.unref()
+          // 文件锁已被 spawn 出来的 CLI 接管（DEVCTL_ADOPT_LOCK），内存锁使命结束
+          return send(res, 200, { started: true, id: body.id, task: taskName })
+        } catch (e) {
+          if (lockHeld) {
+            try {
+              api.releaseBuildLock(root, body.id, taskName)
+            } catch {
+              /* ignore */
+            }
+          }
+          return send(res, 500, { error: String((e && e.message) || e) })
+        } finally {
+          // 内存锁只覆盖「spawn 到文件锁落盘」；成功后文件锁接力，所以这里必须释放，
+          // 否则同一任务 60 秒内无法再次构建。
+          buildLocks.delete(key)
+        }
       }
 
       if (action === 'stop' && method === 'POST') {
         const body = await readBody(req)
         const target = body.runId || body.projectId
         if (!target) return send(res, 400, { error: '缺少 projectId 或 runId' })
-        const data = await runCli(cli, root, ['stop', target, '--json'], 30000)
-        projectsCache = null
+        if (!api.isSafeRunId(String(target)) && !api.isSafeProjectId(String(target))) {
+          return send(res, 400, { error: '非法目标' })
+        }
+        const data = await runCli(cli, root, ['stop', String(target), '--json'], 30000)
+        invalidateScan()
         return send(res, 200, { results: data })
       }
 
       if ((action === 'exclude' || action === 'include') && method === 'POST') {
         const body = await readBody(req)
         if (!body.id) return send(res, 400, { error: '缺少 id' })
+        if (!api.isSafeProjectId(body.id)) return send(res, 400, { error: '非法 id' })
         const data = await runCli(cli, root, [action, body.id, '--json'], 30000)
-        projectsCache = null
+        invalidateScan()
         return send(res, 200, data)
       }
 
       if (action === 'git-detail' && method === 'GET') {
-        // Tier 1：单仓详情（status + 分支列表），点击项目 git 面板时才调。
-        // spawn 一个 git ~1s（慢机器），带 30s 缓存，git-action 后失效。
         const id = url.searchParams.get('id')
-        if (!id || !/^[A-Za-z0-9_./-]+$/.test(id)) return send(res, 400, { error: '非法 id' })
-        const { projects } = await getScan(root, cli)
+        if (!api.isSafeProjectId(id)) return send(res, 400, { error: '非法 id' })
+        const { projects } = await getScan(root, api)
         const project = projects.find((p) => p.id === id)
         if (!project) return send(res, 404, { error: `项目不存在: ${id}` })
-        try {
-          const { gitMod } = await loadMods(cli)
-          if (!gitDetailCache || gitDetailCache.id !== id || Date.now() - gitDetailCache.at > 30000) {
-            // status / branches / numstat 三条并行：墙钟 ≈ 单条 spawn（~1s，慢机器为主）
-            const [status, branches, numstat] = await Promise.all([
-              gitMod.gitStatusDetail(project.absPath),
-              gitMod.gitBranches(project.absPath),
-              gitMod.gitNumstat(project.absPath),
-            ])
-            gitDetailCache = { id, at: Date.now(), value: { absPath: project.absPath, status, branches, numstat } }
+
+        const key = `${root}|${id}`
+        let value = gitDetailGet(key)
+        if (!value) {
+          // status / branches / numstat 三次 spawn 并行：墙钟 ≈ 最慢的那条
+          try {
+            const snap = await api.gitSnapshot(project.absPath)
+            value = { absPath: project.absPath, status: snap.status, branches: snap.branches, numstat: snap.numstat }
+            gitDetailSet(key, value)
+          } catch (e) {
+            return send(res, 500, { error: String((e && e.message) || e) })
           }
-          return send(res, 200, { id, ...gitDetailCache.value })
-        } catch (e) {
-          return send(res, 500, { error: String((e && e.message) || e) })
         }
+        return send(res, 200, { id, ...value })
       }
 
       if (action === 'git-log' && method === 'GET') {
-        // 分支提交记录：点击展开某分支行才发生（1 次 spawn，~几百 ms）。
-        // 5 分钟缓存——log 是只读事实，短时间重复展开不重复 spawn
         const id = url.searchParams.get('id')
         const branch = url.searchParams.get('branch')
-        const n = Math.min(Math.max(Number(url.searchParams.get('n')) || 20, 1), 100)
-        if (!id || !/^[A-Za-z0-9_./-]+$/.test(id)) return send(res, 400, { error: '非法 id' })
-        if (!branch || branch.length > 200 || branch.includes('\0') || branch.startsWith('-') || !/^[A-Za-z0-9_./-]+$/.test(branch)) {
-          return send(res, 400, { error: '非法 branch' })
-        }
-        const key = `${id}|${branch}`
-        const hit = gitLogCache.get(key)
-        if (hit && Date.now() - hit.at < 300000) return send(res, 200, hit.value)
-        const { projects } = await getScan(root, cli)
+        if (!api.isSafeProjectId(id)) return send(res, 400, { error: '非法 id' })
+        if (!api.isSafeBranch(branch)) return send(res, 400, { error: '非法 branch' })
+        const n = clip(url.searchParams.get('n') ?? 20, 1, 100, 20)
+        const key = `${root}|${id}|${branch}|${n}`
+        const hit = gitLogGet(key)
+        if (hit) return send(res, 200, hit)
+
+        const { projects } = await getScan(root, api)
         const project = projects.find((p) => p.id === id)
         if (!project) return send(res, 404, { error: `项目不存在: ${id}` })
         try {
-          const { gitMod } = await loadMods(cli)
-          const r = await gitMod.gitLog(project.absPath, branch, n)
+          const r = await api.gitLog(project.absPath, branch, n)
           if (!r.ok) return send(res, 500, { error: r.error })
           const value = { id, branch, commits: r.commits }
-          gitLogCache.set(key, { at: Date.now(), value })
+          gitLogSet(key, value)
           return send(res, 200, value)
         } catch (e) {
           return send(res, 500, { error: String((e && e.message) || e) })
@@ -663,151 +591,110 @@ export function apply(ctx, config) {
       }
 
       if (action === 'git-diff' && method === 'GET') {
-        // 单文件 unified diff：点击变更/待提交文件才发生（~1s spawn，不进轮询）
         const id = url.searchParams.get('id')
-        const path = url.searchParams.get('path')
+        const rel = api.normalizeRepoPath(url.searchParams.get('path'))
         const staged = url.searchParams.get('staged') === '1'
         const untracked = url.searchParams.get('untracked') === '1'
-        if (!id || !/^[A-Za-z0-9_./-]+$/.test(id)) return send(res, 400, { error: '非法 id' })
-        if (!path || path.length > 1024 || path.includes('\0') || /^[A-Za-z]:[\\/]/.test(path) || path.startsWith('/')) {
-          return send(res, 400, { error: '非法 path' })
-        }
-        const { projects } = await getScan(root, cli)
+        if (!api.isSafeProjectId(id)) return send(res, 400, { error: '非法 id' })
+        if (!rel) return send(res, 400, { error: '非法 path' })
+
+        const { projects } = await getScan(root, api)
         const project = projects.find((p) => p.id === id)
         if (!project) return send(res, 404, { error: `项目不存在: ${id}` })
+        // 双保险：normalize 已挡 ..，再用前缀判断防止符号链接逃逸
+        const abs = resolve(project.absPath, rel)
+        if (abs !== resolve(project.absPath) && !abs.startsWith(resolve(project.absPath) + sep)) {
+          return send(res, 400, { error: 'path 越出项目目录' })
+        }
         try {
-          const { gitMod } = await loadMods(cli)
-          if (untracked) {
-            // 未跟踪文件没有旧版本：直接读文件合成"全新增"展示（上限 100KB / 1500 行）
-            const { readFileSync, statSync } = await import('node:fs')
-            const { join } = await import('node:path')
-            const abs = join(project.absPath, path)
-            let text = ''
-            try {
-              if (statSync(abs).size > 100 * 1024) {
-                return send(res, 200, { path, untracked: true, truncated: true, unified: '(文件超过 100KB，不做全文展示；请用编辑器查看)' })
-              }
-              text = readFileSync(abs, 'utf8')
-            } catch (e) {
-              return send(res, 200, { path, untracked: true, unified: `(读取失败: ${e.message})` })
-            }
-            const lines = text.split('\n').slice(0, 1500)
-            const truncated = text.split('\n').length > 1500
-            return send(res, 200, {
-              path, untracked: true, truncated,
-              unified: lines.map((l) => `+${l}`).join('\n'),
-            })
-          }
-          const r = await gitMod.gitDiffFile(project.absPath, path, { staged })
-          if (!r.ok) return send(res, 200, { path, error: r.err || 'git diff 失败' })
-          return send(res, 200, { path, staged, unified: r.out, truncated: r.out.length > 400 * 1024 })
+          if (untracked) return send(res, 200, await api.gitDiffUntracked(project.absPath, rel))
+          const r = await api.gitDiffFile(project.absPath, rel, { staged })
+          if (!r.ok) return send(res, 200, { path: rel, error: r.err || 'git diff 失败' })
+          return send(res, 200, { path: rel, staged, unified: r.out, truncated: r.out.length > 400 * 1024 })
         } catch (e) {
           return send(res, 500, { error: String((e && e.message) || e) })
         }
       }
 
       if (action === 'git-action' && method === 'POST') {
-        // Tier 2：写操作全部走 CLI（与终端同路径）。支持 preview 只回显命令不执行。
         const body = await readBody(req)
-        const { id, op } = body
+        const id = body.id
+        const op = body.op
         if (!id || !op) return send(res, 400, { error: '缺少 id 或 op' })
-        if (!['fetch', 'pull', 'switch', 'update', 'delete', 'merge', 'merge-abort', 'commit', 'push', 'stage', 'unstage'].includes(op)) {
-          return send(res, 400, { error: `不支持的操作: ${op}` })
-        }
-        if ((op === 'switch' || op === 'update' || op === 'delete' || op === 'merge') && !body.branch) {
-          return send(res, 400, { error: `${op} 需要 branch` })
-        }
-        // stage/unstage：路径数组（index 操作，可逆、不写历史 → 免预演确认直接执行）
-        let paths = null
-        if (op === 'stage' || op === 'unstage') {
-          paths = Array.isArray(body.paths) ? body.paths : []
-          if (!paths.length) return send(res, 400, { error: `${op} 需要 paths（至少一个文件）` })
-          if (paths.length > 500) return send(res, 400, { error: '单次最多 500 个文件' })
-          for (const p of paths) {
-            if (typeof p !== 'string' || !p || p.length > 1024 || p.includes('\0') || /^[A-Za-z]:[\\/]/.test(p) || p.startsWith('/')) {
-              return send(res, 400, { error: `非法路径: ${String(p).slice(0, 80)}` })
-            }
-          }
-        }
-        // commit：信息必填、去空白、限长；只拦明显滥用，内容一概透传
+        if (!api.isSafeProjectId(id)) return send(res, 400, { error: '非法 id' })
+
+        // 操作表是核心提供的唯一事实来源：预览、CLI 子命令、参数需求都从它推导
+        const spec = api.GIT_OP_SPECS[op]
+        if (!spec) return send(res, 400, { error: `不支持的操作: ${op}` })
+
+        if (spec.branch && !body.branch) return send(res, 400, { error: `${op} 需要 branch` })
+        if (body.branch && !api.isSafeBranch(body.branch)) return send(res, 400, { error: '非法 branch' })
+        if (body.remote && !api.isSafeRemote(body.remote)) return send(res, 400, { error: '非法 remote' })
+
         let msg = null
-        if (op === 'commit') {
+        if (spec.msg) {
           msg = String(body.msg || '').trim()
-          if (!msg) return send(res, 400, { error: 'commit 需要 msg（提交信息）' })
-          if (msg.length > 500) return send(res, 400, { error: '提交信息过长（上限 500 字符）' })
-        }
-        if (body.branch && !/^[A-Za-z0-9_./-]+$/.test(body.branch)) {
-          return send(res, 400, { error: '非法 branch' })
-        }
-        // update 的远端名由客户端从分支 upstream 传入（面板里已有，
-        // 预演不再为此 spawn git——慢机器上一次 git ~1s，预演必须毫秒级返回）
-        if (body.remote && !/^[A-Za-z0-9_.\\-]+$/.test(body.remote)) {
-          return send(res, 400, { error: '非法 remote' })
-        }
-        if (body.preview) {
-          if (op === 'stage' || op === 'unstage') {
-            return send(res, 400, { error: `${op} 无需预演` })
+          if (!api.isSafeCommitMessage(msg)) {
+            return send(res, 400, { error: 'commit 需要 msg（1-500 字符）' })
           }
-          const { gitMod } = await loadMods(cli)
-          const force = op === 'delete' && body.force === true
-          const cmd =
-            op === 'update'
-              ? gitMod.gitCommandPreview.update(body.branch, body.remote || 'origin')
-              : op === 'delete'
-                ? gitMod.gitCommandPreview.delete(body.branch, force)
-                : op === 'commit'
-                  ? gitMod.gitCommandPreview.commit(msg)
-                  : gitMod.gitCommandPreview[op](body.branch)
-          const warn =
-            op === 'delete'
-              ? force
-                ? '强制删除未合并分支：该分支独有的提交会被丢弃（确认已在别处保留再用）'
-                : '只删除已合并分支；未合并分支会被拒绝（防止丢提交）'
-              : op === 'merge'
-                ? '把该分支合并进当前分支；如产生冲突，文件会标记为未合并状态（面板会出现「放弃合并」按钮）'
-              : op === 'merge-abort'
-                ? '放弃进行中的合并，工作区与暂存区回到合并前状态'
-              : op === 'commit'
-                ? '提交待提交区（已暂存）的变更；未暂存的改动保留在工作区'
-              : op === 'push'
-                ? '把本地提交推送到远端（无 upstream 时自动 push -u origin 当前分支）'
-                : null
-          return send(res, 200, {
-            id, op, cmd, warn,
-            cwd: (await getScan(root, cli)).projects.find((p) => p.id === id)?.absPath || null,
-          })
         }
-        // stage/unstage 直执行（index 操作，可逆）；其余走 CLI 预演-确认流
-        if (op === 'stage' || op === 'unstage') {
-          const { projects } = await getScan(root, cli)
+
+        let paths = null
+        if (spec.paths) {
+          const raw = Array.isArray(body.paths) ? body.paths : []
+          if (!raw.length) return send(res, 400, { error: `${op} 需要 paths（至少一个文件）` })
+          if (raw.length > 500) return send(res, 400, { error: '单次最多 500 个文件' })
+          paths = []
+          for (const p of raw) {
+            const norm = api.normalizeRepoPath(p)
+            if (!norm) return send(res, 400, { error: `非法路径: ${String(p).slice(0, 80)}` })
+            paths.push(norm)
+          }
+        }
+
+        if (body.preview) {
+          if (op === 'stage' || op === 'unstage') return send(res, 400, { error: `${op} 无需预演` })
+          const { projects } = await getScan(root, api)
           const project = projects.find((p) => p.id === id)
           if (!project) return send(res, 404, { error: `项目不存在: ${id}` })
-          const { gitMod } = await loadMods(cli)
-          const r = op === 'stage'
-            ? await gitMod.gitStage(project.absPath, paths)
-            : await gitMod.gitUnstage(project.absPath, paths)
-          gitDetailCache = null
-          gitLogCache.clear()
+          return send(res, 200, {
+            id,
+            op,
+            cmd: previewOf(api, op, body, msg),
+            warn: spec.warn || null,
+            cwd: project.absPath,
+          })
+        }
+
+        // stage / unstage 是 index 操作（可逆、不写历史）：宿主内直接跑，免预演
+        if (op === 'stage' || op === 'unstage') {
+          const { projects } = await getScan(root, api)
+          const project = projects.find((p) => p.id === id)
+          if (!project) return send(res, 404, { error: `项目不存在: ${id}` })
+          const r =
+            op === 'stage'
+              ? await api.gitStage(project.absPath, paths)
+              : await api.gitUnstage(project.absPath, paths)
+          invalidateGit()
           if (!r.ok) return send(res, 200, { ok: false, error: r.err || `${op} 失败` })
           return send(res, 200, { ok: true, staged: paths.length })
         }
-        const args = ['git', op, id]
-        if (op === 'switch' || op === 'update' || op === 'delete' || op === 'merge') args.push(body.branch)
-        // commit 信息走 --msg（argv 直传，不经 shell，无注入面）
-        if (op === 'commit') args.push('--msg', msg)
-        // force 只对 delete 生效（-D），其余操作忽略，避免误传导致命令语义漂移
-        if (op === 'delete' && body.force === true) args.push('--force')
+
+        // 其余操作一律走 CLI（与终端同路径）
+        const args = ['git', spec.sub, id]
+        if (spec.branch) args.push(body.branch)
+        if (spec.msg) args.push('--msg', msg)
+        if (spec.force && body.force === true) args.push('--force')
         args.push('--json')
         const data = await runCli(cli, root, args, 300000)
-        gitDetailCache = null
-        gitLogCache.clear()
-        projectsCache = null
+        invalidateGit()
+        invalidateScan()
         return send(res, 200, data)
       }
 
       return send(res, 404, { error: `未知操作: ${method} ${action}` })
     } catch (e) {
-      return send(res, 500, { error: String((e && e.message) || e) })
+      return send(res, e.statusCode || 500, { error: String((e && e.message) || e) })
     }
   }
 

@@ -2,8 +2,9 @@
 // 独立成模块，供 CLI（bin/plan.js）与 DSH 宿主（面板二次确认）共用同一份逻辑。
 import { loadConfig } from './config.js'
 import { scanDetailed } from './scan.js'
-import { buildExecSpec, withModuleArgs, withProfileArgs } from './runner.js'
-import { findFreePort, isPortFree } from './ports.js'
+import { buildExecSpec, choosePort, withModuleArgs, withProfileArgs } from './runner.js'
+import { isPortFree } from './ports.js'
+import { selectTask } from './tasks.js'
 
 // 「环境类」profile：release-product / release-dev / release-local …
 // gen-mappers 这类代码生成 profile 也是合法 profile，但不是环境，
@@ -40,25 +41,19 @@ export async function buildPlan(opts) {
   const config = opts.config || loadConfig(root)
 
   const list = projects || scanDetailed(root, config).projects
-  const project = list.find((p) => p.id === id)
-  if (!project) throw new Error(`找不到项目 "${id}"`)
-  if (node) project.node = node
+  const found = list.find((p) => p.id === id)
+  if (!found) throw new Error(`找不到项目 "${id}"`)
+  // 不改调用方传进来的对象：它可能是宿主缓存里的同一份（上一版会永久改掉 project.node）
+  const project = node ? { ...found, node } : found
 
-  const entries = Object.entries(project.tasks || {})
-  const firstOf = (kind) => entries.find(([, t]) => t.kind === kind)
-  const name = taskName || (firstOf('run') || firstOf('build') || entries[0] || [])[0]
-  if (!name) throw new Error(`项目 "${id}" 没有可用任务`)
+  // 默认任务规则与 CLI / 面板共用 selectTask，避免三处各挑各的
+  const task = taskName ? selectTask(project, { name: taskName }) : selectTask(project)
+  if (!task) throw new Error(`项目 "${id}" 没有可用任务`)
+  const name = task.name
 
-  const task = project.tasks[name]
-  if (!task) {
-    throw new Error(`项目 "${id}" 没有任务 "${name}"；可用: ${Object.keys(project.tasks).join(', ')}`)
-  }
-
-  // 端口选择与真实执行保持一致
-  let chosenPort = port
-  if (!chosenPort && task.kind !== 'build' && project.basePort && project.type === 'vue-cli') {
-    chosenPort = await findFreePort(project.basePort)
-  }
+  // 端口选择与真实执行共用 choosePort（含 vite 与端口耗尽的情况）
+  const chosen = await choosePort(project, task, port)
+  const chosenPort = chosen.port
 
   // 单模块模式：只有 pom 里真实声明过的模块才收，避免手滑写成不存在的目录
   const modules = project.modules || []
@@ -89,6 +84,7 @@ export async function buildPlan(opts) {
     profile: chosenProfile,
   })
   const warnings = [...(project.warnings || []), ...(spec.warnings || [])]
+  if (chosen.warning) warnings.push(chosen.warning)
 
   // 范围与环境都写进提示：多模块仓最容易误解成「只发这一个」
   const parts = []

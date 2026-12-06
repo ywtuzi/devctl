@@ -1,8 +1,18 @@
 // 通用工具：路径、排除匹配、终端对齐
 import { existsSync, readFileSync } from 'node:fs'
 
+/**
+ * 读 JSON 文件。
+ * Windows 上记事本 / VS Code「UTF-8 with BOM」保存的文件会在开头带 U+FEFF，
+ * JSON.parse 直接报 Unexpected token；这里统一剥掉 BOM。
+ */
+export function stripBom(text) {
+  const s = String(text)
+  return s.charCodeAt(0) === 0xfeff ? s.slice(1) : s
+}
+
 export function readJson(file) {
-  return JSON.parse(readFileSync(file, 'utf8'))
+  return JSON.parse(stripBom(readFileSync(file, 'utf8')))
 }
 
 /**

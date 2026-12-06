@@ -36,12 +36,20 @@ function walk(root, relDir, depth, config, ctx) {
 
     if (skipped) {
       // 被剔除的目录如果本身就是个项目，记录到「已剔除」里供 UI 选回。
-      // 但基础设施类排除（裸名 / 通配，如 node_modules、devctl）不提示选入。
+      // 但基础设施类排除（裸名 / **/ 通配，如 node_modules、target）不提示选入——
+      // 之前用 pattern.includes('/') 判定，于是 **/node_modules、**/dist 全被当成
+      // 「具体路径」给了选入入口，和 ARCHITECTURE 的规则相反。
       if (hasBuildFile(abs, dctx)) {
-        const suggestible = byPrefs || Boolean(configMatch && configMatch.includes('/'))
+        const suggestible = byPrefs || isExplicitPathPattern(configMatch)
         if (suggestible) {
           ctx.skipped.push({ id: posix, reason: byPrefs ? 'user' : 'config', pattern: configMatch || null })
         }
+      }
+      // 父目录被排除时，included 里的后代仍需可达：否则
+      // `devctl include archives/foo` 会在父目录就停下，永远找不到 foo。
+      const hasIncludedDescendant = [...ctx.included].some((inc) => inc.startsWith(posix + '/'))
+      if (hasIncludedDescendant && depth < config.maxDepth) {
+        walk(root, posix, depth + 1, config, ctx)
       }
       continue
     }
@@ -55,6 +63,17 @@ function walk(root, relDir, depth, config, ctx) {
       walk(root, posix, depth + 1, config, ctx)
     }
   }
+}
+
+/**
+ * 是否是「具体路径」排除（可提供选入入口）。
+ * 裸名（node_modules）、通配前缀（globstar 加斜杠的写法）一律不算：
+ * 那种目录被选进来只会把 node_modules 里的几百个包扫成项目。
+ */
+function isExplicitPathPattern(pattern) {
+  if (!pattern) return false
+  const p = String(pattern).replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')
+  return p.includes('/') && !p.startsWith('**/') && !p.includes('*')
 }
 
 function applyOverrides(project, override) {
@@ -126,7 +145,9 @@ export function scanDetailed(root, config) {
 
   // extraRoots：workspace 根之外的额外扫描根
   for (const extra of config.extraRoots || []) {
-    const absExtra = resolvePath(extra)
+    // 相对路径按**工作区根**解析，而不是进程 cwd：
+    // 否则从不同子目录执行会扫出不同的项目集合。
+    const absExtra = resolvePath(root, extra)
     if (!existsSync(absExtra)) continue
     const sub = []
     walk(absExtra, '', 0, config, { ...ctx, out: sub, skipped: [] })
@@ -250,6 +271,39 @@ export function summarize(projects) {
     runnable: projects.filter((p) => p.runnable).length,
     maven: projects.filter((p) => p.kind === 'maven' || p.kind === 'mixed').length,
     node: projects.filter((p) => p.kind === 'node' || p.kind === 'mixed').length,
-    withWarnings: projects.filter((p) => p.warnings.length).length,
+    withWarnings: projects.filter((p) => (p.warnings || []).length).length,
+  }
+}
+
+/**
+ * 项目 → 对外传输形状（CLI --json 与面板 /projects 共用）。
+ *
+ * 这是**契约**：字段只增不改，新增字段必须同时兼容老的读端（面板可能比 CLI 旧）。
+ * 之前的坑：面板自己拼了一份，比 CLI 多吐 modules/profiles，两边越走越远。
+ */
+export function toWireProject(p) {
+  return {
+    id: p.id,
+    displayName: p.displayName,
+    packageName: p.packageName || null,
+    kind: p.kind,
+    type: p.type,
+    runnable: p.runnable,
+    node: p.node,
+    version: p.version || null,
+    modules: p.modules || [],
+    profiles: p.profiles || [],
+    basePort: p.basePort,
+    tasks: Object.entries(p.tasks || {}).map(([name, t]) => ({
+      name,
+      kind: t.kind,
+      section: t.section || null,
+      label: t.label || null,
+      platform: t.platform || null,
+      action: t.action || null,
+      detail: t.detail || null,
+      note: t.note || null,
+    })),
+    warnings: p.warnings || [],
   }
 }

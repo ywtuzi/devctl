@@ -1,8 +1,7 @@
 {
   "name": "devctl",
-  "version": "0.1.0",
-  "private": true,
-  "description": "多仓工作区项目运行器：扫描识别前后端项目，统一 run / build / debug，CLI 与 AI agent 共用一套项目注册表",
+  "version": "0.2.0",
+  "description": "多仓工作区项目运行器：扫描识别前后端项目，统一 run / build / debug，CLI 与 AI agent / 编辑器插件共用一套项目注册表与编程接口",
   "license": "MIT",
   "keywords": [
     "monorepo",
@@ -19,6 +18,11 @@
     "dsh"
   ],
   "type": "module",
+  "exports": {
+    ".": "./src/api.js",
+    "./api": "./src/api.js",
+    "./package.json": "./package.json"
+  },
   "bin": {
     "devctl": "./bin/devctl.js",
     "devctl-plan": "./bin/plan.js",
@@ -30,7 +34,6 @@
   "files": [
     "bin/",
     "src/",
-    "dsh-plugin/",
     "devctl.config.example.json",
     "README.md",
     "ARCHITECTURE.md",
@@ -38,21 +41,25 @@
   ],
   "scripts": {
     "devctl": "node bin/devctl.js",
-    "vendor": "node scripts/vendor.mjs",
-    "vendor:check": "node scripts/vendor.mjs --check",
-    "pretest": "node scripts/vendor.mjs --check",
-    "test": "node test/util.mjs && node test/args.mjs && node test/errors.mjs && node test/detectors.mjs && node test/scan.mjs && node test/runid.mjs && node test/ports.mjs && node test/module.mjs && node test/git.mjs",
+    "test": "node test/util.mjs && node test/args.mjs && node test/errors.mjs && node test/validate.mjs && node test/detectors.mjs && node test/scan.mjs && node test/runid.mjs && node test/ports.mjs && node test/module.mjs && node test/state.mjs && node test/api.mjs && node test/git.mjs",
     "test:args": "node test/args.mjs",
     "test:errors": "node test/errors.mjs",
     "test:util": "node test/util.mjs",
+    "test:validate": "node test/validate.mjs",
     "test:detectors": "node test/detectors.mjs",
     "test:scan": "node test/scan.mjs",
     "test:runid": "node test/runid.mjs",
     "test:ports": "node test/ports.mjs",
-    "test:module": "node test/module.mjs"
+    "test:module": "node test/module.mjs",
+    "test:state": "node test/state.mjs",
+    "test:api": "node test/api.mjs",
+    "test:git": "node test/git.mjs",
+    "plugin:test": "node dsh-plugin/test/boundary.mjs && node dsh-plugin/test/resolve.mjs",
+    "plugin:bundle": "node scripts/build-plugin-bundle.mjs"
   },
   "comment": {
-    "定位": "工作区级的「项目运行器」：扫描多仓、统一 run/build/debug。dsh-plugin/ 是它给 DeepSeek Harness 做的薄壳，不是另一套逻辑——插件所有操作都转成对 bin/devctl.js 的调用。",
+    "定位": "工作区级的「项目运行器」：扫描多仓、统一 run/build/debug。src/api.js 是本包的公开编程接口，DSH 面板插件（dsh-plugin/，独立项目）只允许通过它复用逻辑。",
+    "两个项目": "根目录 = devctl（核心 CLI + 编程接口，零依赖）；dsh-plugin/ = DSH 面板插件（独立 package.json / README / 测试）。两者不共享源码副本：插件通过 src/api.js 的导出使用核心，运行期按 documented 顺序定位核心。",
     "零依赖原则": "运行时不引入任何第三方包：GBK 解码用 Node 内置 TextDecoder，表格/颜色自己画，端口探测用 net。好处是 clone 下来直接能跑，不需要 npm install。",
     "配置分离": "机器相关的路径（JAVA_HOME / maven / nvm）和私有项目清单只写在工作区根的 devctl.config.json，不入库；模板见 devctl.config.example.json。",
     "测试": "test/*.mjs 全部在临时目录里构造假项目，不碰真实工作区、不依赖外部服务与网络。"

@@ -12,6 +12,25 @@ DeepSeek Harness（DSH）的悬浮面板插件，是 [devctl](../README.md) 的 
 - **面板可调宽**：左缘拖拽，360–960px，宽度记在 localStorage
 - **构建结果可见**：每个项目旁显示上次打包的 ✓/✗ 与耗时
 - **剔除 / 选入**：收掉不想看的项目，支持撤销，状态单独存放、不改手写配置
+- **git 面板**：分支 chip、变更树、单文件 diff、提交 / 推送 / 合并 / 放弃合并（写操作先预演）
+
+## 与核心的关系（两个独立项目）
+
+`dsh-devctl-panel` 与 `devctl` 是**两个项目**：
+
+```
+devctl（核心，独立 npm 包）        dsh-devctl-panel（本目录）
+  bin/  src/  src/api.js   ←──────  只 import 公开接口 src/api.js
+  零依赖                            自己的 package.json / README / 测试
+```
+
+本插件**不包含**项目识别与执行逻辑：扫描、预演、运行态、日志、git 全部来自核心的
+`src/api.js`（`API_VERSION` 版本化）。仓库里也**不带核心源码副本**——
+`scripts/build-plugin-bundle.mjs` 在发布时才把核心复制进 `vendor/`。
+
+`dsh-plugin/test/boundary.mjs` 会检查这条边界：插件只能 `import './core.js'` 与
+`node:` 内置模块，不许 `../src/*`，也不许自己实现 `readStatus` / `readLog` /
+`toWireProject` / `summarize` / 构建锁。
 
 ## 结构
 
@@ -19,50 +38,102 @@ DeepSeek Harness（DSH）的悬浮面板插件，是 [devctl](../README.md) 的 
 |---|---|
 | `package.json` | bundle 清单 + `dsh.client` 段 |
 | `cordis.patch.yml` | 插入 `devctl-panel` 这一行 |
-| `index.js` | Host 半：注册 `/devctl-api/*`，全部转发给 devctl CLI |
-| `client.js` | Client 半：注册到 `shell.overlay` 槽位，渲染面板 |
+| `core.js` | 定位并加载核心的公开接口（按顺序尝试 6 个位置） |
+| `index.js` | Host 半：注册 `/devctl-api/*`；读路径进程内走核心 API，写路径转 CLI |
+| `client.js` | Client 半：`__ModuleLoader__` 注册，渲染面板 / 控制台 / git 面板 |
 | `locale/*.json` | 插件管理器里显示的标题与描述 |
 | `icon.svg` | 插件图标 |
+| `test/` | 边界测试 + 核心定位测试 |
 
-它不含任何项目识别逻辑——扫描、命令解析、工具链绑定全在 CLI 里，
-插件只是一层调用与展示。这样保证「面板里看到的命令」和「终端里敲的命令」完全一致。
+## 核心定位顺序
+
+`dsh-plugin/core.js` 依次检查（第一个命中的生效，都要求 `package.json(name=devctl)` + `src/api.js`）：
+
+1. 插件配置的 `corePath`（核心目录，或 `<dir>/src/api.js`）
+2. 插件配置的 `cliPath`（由 `<core>/bin/devctl.js` 反推）
+3. 同仓签出：`<repo>/dsh-plugin/..`
+4. 已安装的 npm 依赖 `devctl`（DSH 用 pnpm 装 bundle，依赖可被解析）
+5. 工作区：`<工作区根>/devctl` 或 `<工作区根>/node_modules/devctl`
+6. 发布产物自带的 `vendor/`（`npm run plugin:bundle` 生成）
+
+都找不到时，所有端点返回 503 并列出找过的位置；`GET /devctl-api/config` 同样会回显，
+方便排查「面板为什么说找不到核心」。
 
 ## Host API
 
-| 方法 | 路径 | 说明 |
-|---|---|---|
-| GET | `/devctl-api/projects` | 项目列表（`devctl list --json`） |
-| GET | `/devctl-api/status` | 运行中 / 打包中实例 |
-| GET | `/devctl-api/config` | 解析出的 root 与 cli 路径 |
-| POST | `/devctl-api/preview` | 预演：返回将执行的命令，**不执行** |
-| POST | `/devctl-api/run` | `{id, task?}` 启动 |
-| POST | `/devctl-api/build` | `{id, task?}` 打包（后台进程，带去重锁） |
-| POST | `/devctl-api/stop` | `{projectId}` 或 `{runId}` 停止 |
-| POST | `/devctl-api/exclude` / `include` | `{id}` 剔除 / 选入 |
+| 方法 | 路径 | 说明 | 执行方式 |
+|---|---|---|---|
+| GET | `/config` | 解析出的 root / 核心目录 / CLI / API 版本 / 找过的位置 | 进程内 |
+| POST | `/open-config` | 用系统默认编辑器打开 `devctl.config.json` | 进程内 |
+| GET | `/projects` | 项目列表 + 摘要 + `gitBranches`（Tier 0 分支速览） | 进程内（失败回退 `list --json`） |
+| GET | `/status` | 运行中 / 最近任务（统一 stale 词汇 + 僵尸自愈） | 进程内 |
+| GET | `/logs` | `?runId=&lines=&offset=` 首屏行 / 增量字节片 | 进程内 |
+| POST | `/preview` | 预演：返回将执行的命令，**不执行** | 进程内（失败回退 `plan.js`） |
+| POST | `/run` | `{id, task?}` 启动 | **CLI**：`devctl run … --json` |
+| POST | `/build` | `{id, task?, module?, profile?}` 打包（detached，双层锁去重） | **CLI**：`devctl build …` |
+| POST | `/stop` | `{projectId}` 或 `{runId}` 停止 | **CLI**：`devctl stop … --json` |
+| POST | `/exclude` / `/include` | `{id}` 剔除 / 选入 | **CLI** |
+| GET | `/git-detail` | `?id=` 单仓 status + 分支 + numstat（30s 缓存） | 进程内 |
+| GET | `/git-log` | `?id=&branch=&n=` 分支提交（5min 缓存） | 进程内 |
+| GET | `/git-diff` | `?id=&path=&staged=&untracked=` 单文件 diff | 进程内 |
+| POST | `/git-action` | `{id, op, branch?, msg?, paths?, force?, preview?}` | 混合：预演进程内；stage/unstage 进程内；其余 **CLI** |
 
-两个实现细节：
+安全与健壮性：
 
-- **用 handler 路由而不是 resource 路由**：`dsh-host-webserver` 的 `serveResource()`
-  只放行 GET/HEAD，其他方法一律 405。handler 拿到原始 `IncomingMessage/ServerResponse` 才能处理 POST。
-- **打包去重是三层**：进程内锁挡住「连点两次」的竞态（spawn 到记录写盘有约 1 秒空窗，
-  只查 status 挡不住），跨进程文件锁（`.devctl/locks/`，CLI 写真实 pid、宿主 detached
-  构建写 `pid:0` 并由 CLI 接管）挡住「两个 DSH 窗口 / 面板 + 终端」并发，status 检查挡住已存在的实例。
+- `POST` 必须声明 `content-type: application/json`，且 `Origin` 存在时必须是同源——
+  挡住任意网页对 `127.0.0.1:3080` 的简单请求（CSRF）。
+- 请求体上限 1MB，坏 JSON 返回 400（不再静默当成 `{}`）。
+- runId / 项目 ID / 分支 / 内容路径全部走核心的校验函数；diff 的 `path` 还要求
+  `normalize + 前缀` 双重判断，挡住 `..` 与符号链接逃逸。
+- `/git-action` 的 op 白名单、CLI 子命令名、预演命令都来自核心的 `GIT_OP_SPECS`，
+  预览与执行不可能再分叉。
 
 ## 安装
 
+### 方式 1：同仓开发态（推荐用于改插件）
+
 ```bash
-# 在 DSH 里
-plugin_manager install_bundle  target = <本仓库路径>/dsh-plugin
+dsh plugin --profile <profile> add <本仓库路径>/dsh-plugin
 ```
 
-依赖 devctl CLI。查找顺序：配置项 `cliPath` → `<root>/devctl/bin/devctl.js` →
-`<root>/bin/devctl.js` → 与本插件同级的 `../bin/devctl.js`。
+插件按「同仓签出」找到核心（`dsh-plugin/..`）。如果 DSH 用 `file:` 复制安装而不是
+`link:`，在同仓基础上前补一条配置即可：
+
+```yaml
+- insert:
+    - id: devctl-panel
+      name: 'dsh-devctl-panel'
+      config:
+        corePath: '<devctl 仓库根绝对路径>'
+```
+
+### 方式 2：核心已作为 npm 包安装
+
+如果 `devctl` 已发布并被安装进 profile 的依赖树，插件第 4 步会自动解析到它，无需配置。
+
+### 方式 3：独立分发包（插件市场 / git 子目录）
+
+DSH 的安装只拿插件目录本身（按 `files` 打包），所以先构建自带核心副本的产物：
+
+```bash
+npm run plugin:bundle           # 在核心仓库根执行
+# → dist/dsh-plugin/（含 vendor/ 核心副本，package.json 的 files 已包含 vendor/）
+```
+
+```bash
+dsh plugin --profile <profile> add <dist/dsh-plugin 绝对路径>
+```
+
+git 子目录安装的语法是 pnpm 的 `path:` 参数（不是 `owner/repo#subpath`）：
+
+```bash
+dsh plugin --profile <profile> add 'git+https://github.com/<owner>/<repo>.git#<40位commit>&path:/dsh-plugin'
+```
 
 ## 配置
 
-默认不写配置也能工作：工作区根取 DSH 的当前工作目录，CLI 按上面的顺序自动查找。
-
-需要固定路径时，在 `cordis.patch.yml` 里补：
+默认不写配置也能工作：工作区根取 DSH 的当前工作目录（向上找 `devctl.config.json`），
+核心按上面的顺序自动查找。需要固定路径时在 `cordis.patch.yml` 里补：
 
 ```yaml
 - insert:
@@ -70,20 +141,19 @@ plugin_manager install_bundle  target = <本仓库路径>/dsh-plugin
       name: 'dsh-devctl-panel'
       config:
         root: '<工作区根绝对路径>'
+        corePath: '<devctl 仓库根 或 devctl/src/api.js 绝对路径>'
         cliPath: '<devctl/bin/devctl.js 绝对路径>'
 ```
 
-## git 集成
+## 构建去重（双层锁）
 
-每行项目旁有 `⎇ 分支名` chip（零开销直读 `.git/HEAD`，随 `/projects` 一起返回）。
-点开是该项目的小面板：
-
-- 当前分支、upstream、↑ahead ↓behind、脏文件数（点开时才拉，30s 缓存——spawn git ~1s 不进热路径）
-- 本地分支列表点选即切换；远端分支只读展示
-- fetch / pull --ff-only / switch 都先弹**命令预演确认卡**再执行，经 CLI 与终端同路径
-- 不做 commit/push
-
-CLI 侧同能力：`devctl git status|branches|fetch|pull|switch`。
+- **进程内锁**：挡住「连点两次」的竞态（spawn 到记录写盘有约 1 秒空窗）。
+  handler 结束即释放——成功后由文件锁接力。
+- **跨进程文件锁**（`.devctl/locks/`，核心实现）：挡住「两个 DSH 窗口 / 面板 + 终端」并发。
+  宿主 detached 构建先写 `pid:0`，CLI 用 `DEVCTL_ADOPT_LOCK=1` 接管成真实 pid；
+  持有进程还活着就绝不因 TTL 抢锁。
+- **任务名先解析再上锁**：宿主与 CLI 用同一个任务名，不会出现 `id|*` 与 `id|<task>`
+  两把互不认得的锁。
 
 ## 性能
 
@@ -96,13 +166,10 @@ CLI 侧同能力：`devctl git status|branches|fetch|pull|switch`。
 | `POST /preview` | 418–444 ms | **5–10 ms** |
 | `POST /run` `/build` `/stop` `/exclude` | — | 保持走 CLI（正确性优先） |
 
-做法：
-
-- `/status` 直接读 `.devctl/runs/*.json` + `process.kill(pid, 0)`，不起进程（340ms → 1ms）
-- `/projects`、`/preview` 在宿主内 `import()` 同一份 `src/` 模块执行，带 2 秒缓存，写操作后失效
+- `/status` 直接读 `.devctl/runs/*.json` + `process.kill(pid, 0)`，不起进程
+- `/projects`、`/preview` 在宿主内 `import()` 核心的 `src/api.js`，带 2 秒缓存，
+  同一时刻只跑一次扫描；写操作后失效
 - 客户端只在**成员变化**（剔除/选入）后才重扫列表；运行/停止只刷状态
-
-宿主内执行失败会**自动回退到子进程**，不会因为版本不一致而不可用。
 
 ## 剔除 / 选入
 
@@ -119,9 +186,23 @@ CLI 侧同能力：`devctl git status|branches|fetch|pull|switch`。
 
 - `excluded`：面板剔除，优先于配置
 - `included`：用来覆盖 `devctl.config.json` 里 `exclude` 的显式路径排除
+  （被排除父目录下的子项目也能通过它选入）
 
-基础设施类排除（`node_modules`、`target` 这类裸名或通配）不会出现在「已剔除」列表里，
-只有显式路径排除才提供选入入口。
+基础设施类排除（`node_modules`、`target` 这种裸名或 `**/` 通配）不会出现在
+「已剔除」列表里，只有显式路径排除才提供选入入口。
+
+## git 集成
+
+每行项目旁有 `⎇ 分支名` chip（零开销直读 `.git/HEAD`，随 `/projects` 一起返回）。
+点开是该项目的小面板：
+
+- 当前分支、upstream、↑ahead ↓behind、脏文件数（点开时才拉，30s 缓存——spawn git ~1s 不进热路径）
+- 本地分支列表点选即切换；远端分支只读展示；可展开某分支的最近提交
+- 变更树：单文件 diff（含未跟踪文件的「全新增」展示）、行数统计、暂存/取消暂存
+- fetch / pull --ff-only / switch / merge / delete / commit / push 都先弹**命令预演确认卡**再执行
+- **打开 git 面板会自动 fetch 一次**（只读远端查询，用于刷新 ahead/behind 与「远端已删」标记）
+
+CLI 侧同能力：`devctl git status|branches|files|log|fetch|pull|switch|update|delete|merge|abort|stage|unstage|commit|push`。
 
 ## 改代码后如何生效
 
@@ -129,6 +210,9 @@ Host 半的模块被 Node 的 ESM 缓存住，**不会自动热重载**：
 
 1. 在插件管理器里把 `include:devctl-panel` 停用再启用（实测可加载新模块）；或
 2. 重启 DSH
+
+核心（`src/api.js`）改动的生效方式：插件按「版本号 + src mtime」重新 `import()`，
+下一次请求就会加载新代码；但 CLI 子进程本来就每次新起，无需处理。
 
 Client 半的改动需要**刷新页面**才会重新执行模块。
 
@@ -138,5 +222,15 @@ Client 半的改动需要**刷新页面**才会重新执行模块。
 
 - 构建任务与运行任务在 `status.running` 里混在一起，客户端按任务 `kind` 区分展示
 - 无浏览器控制能力时，视觉呈现未经截图验证；只能验证槽位注册与 HTTP 接口
-- 运行记录与日志按 mtime 保留 14 天（`/status` 每 10 分钟清一次），改保留期需调 `gcState` 参数
-- `/logs` 的 `runId` 只接受 `[A-Za-z0-9_.-]`，防路径穿越；spec 文件（含子进程 env）由 daemon 启动后立即删除
+- 运行记录与日志按 mtime 保留 14 天（`/status` 触发核心的节流家务），改保留期需调 `gcState` 参数
+- `/logs` 的 `runId` 只接受 `[A-Za-z0-9_.-]`；核心按记录里的 `logPath` 读日志
+- 面板不提供「批量操作」：一次一个项目一个任务
+
+## 测试
+
+```bash
+node test/boundary.mjs    # 边界：不许 import 核心内部 / 不许复制核心逻辑 / 清单完整性
+node test/resolve.mjs     # 核心定位：6 个候选顺序 + 版本校验
+```
+
+在核心仓库根也可以直接 `npm run plugin:test`。
