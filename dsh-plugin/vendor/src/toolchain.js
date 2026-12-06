@@ -1,6 +1,7 @@
 // 工具链解析：Node（nvm）/ Java / Maven，全部走绝对路径，不依赖 PATH
 import { existsSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
+import { spawnSync } from 'node:child_process'
 import { cmpVersion } from './util.js'
 
 /** 扫描 nvm 版本目录，校验 node.exe 是否存在（损坏目录要跳过） */
@@ -61,10 +62,49 @@ export function resolveJava(javaHome) {
   }
 }
 
-export function resolveMaven(mavenHome) {
-  if (!mavenHome) return { ok: false, cmd: 'mvn', home: null }
-  const cmd = join(mavenHome, 'bin', 'mvn.cmd')
-  return { ok: existsSync(cmd), cmd: existsSync(cmd) ? cmd : 'mvn', home: mavenHome }
+/** 在 PATH 上找可执行文件（where / which），供未配置 *_HOME 时兜底 */
+function findOnPath(name) {
+  try {
+    const isWin = process.platform === 'win32'
+    const r = spawnSync(isWin ? 'where' : 'which', [name], {
+      encoding: 'utf8',
+      windowsHide: true,
+      timeout: 5000,
+    })
+    if (r.status !== 0 || !r.stdout) return null
+    const hits = r.stdout.split(/\r?\n/).map((s) => s.trim()).filter(Boolean)
+    if (!hits.length) return null
+    // Windows 的 `where mvn` 会先命中 <bin>/mvn（无扩展名的 bash 脚本），
+    // 那个文件 cmd.exe 根本执行不了；必须优先带可执行扩展名的结果。
+    if (isWin) {
+      const exe = hits.find((h) => /\.(?:cmd|bat|exe)$/i.test(h))
+      if (exe) return exe
+    }
+    return hits[0]
+  } catch {
+    /* 探测失败按未找到处理 */
+  }
+  return null
+}
+
+let mavenPathCache // undefined = 还没探测；null = 没找到；string = 找到的路径
+
+/**
+ * 解析 Maven。
+ * - 配置了 mavenHome：用 <home>/bin/mvn.cmd，不看 PATH
+ * - 没配置：探测 PATH 上的 mvn（Windows 上是 mvn.cmd），探测结果进程内缓存
+ * 返回的 cmd 可直接用于 spawn（配合 shell:true）。
+ */
+export function resolveMaven(mavenHome, { probePath = true } = {}) {
+  if (mavenHome) {
+    const cmd = join(mavenHome, 'bin', 'mvn.cmd')
+    const ok = existsSync(cmd)
+    return { ok, cmd: ok ? cmd : 'mvn', home: mavenHome, source: ok ? 'config' : 'missing' }
+  }
+  if (!probePath) return { ok: false, cmd: 'mvn', home: null, source: 'unchecked' }
+  if (mavenPathCache === undefined) mavenPathCache = findOnPath('mvn')
+  const found = mavenPathCache
+  return { ok: Boolean(found), cmd: found || 'mvn', home: null, source: found ? 'PATH' : 'missing' }
 }
 
 /**

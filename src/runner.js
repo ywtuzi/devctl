@@ -2,7 +2,7 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync, renameSync, openSync, closeSync, readSync, statSync, unlinkSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { sleep } from './util.js'
 import { statePaths } from './config.js'
 import { buildEnv, resolveJava, resolveMaven, resolveNode } from './toolchain.js'
@@ -104,6 +104,25 @@ export function isAlive(pid) {
   } catch (e) {
     return e.code === 'EPERM'
   }
+}
+
+/* ------------------------------ 运行态自愈 ------------------------------ */
+
+/**
+ * 把「status=running 但进程已经不在了」的记录纠正成 stale。
+ * 不纠正的后果：status 把它当运行中（● 图标），logs -f 会永远等下去，
+ * 面板也会显示一个点不掉的"运行中"。
+ * 只处理 running；starting 是留给 startRun 自己判超时的。
+ */
+export function reconcileRecords(root) {
+  const changed = []
+  for (const r of listRecords(root)) {
+    if (r.status !== 'running') continue
+    if (r.pid && isAlive(r.pid)) continue
+    writeRecord(root, r.runId, { status: 'stale', endedAt: new Date().toISOString() })
+    changed.push({ runId: r.runId, pid: r.pid || null })
+  }
+  return changed
 }
 
 /* ------------------------------ 命令解析 ------------------------------ */
@@ -358,7 +377,7 @@ export async function startRun({ root, project, taskName, config, portOverride, 
   })
   child.unref()
 
-  // 等 daemon 把 pid 写进来
+  // 等 daemon 把 pid 写进来；失败要明确报错，不能假装启动成功
   const deadline = Date.now() + 8000
   let rec = readRecord(root, runId)
   while (Date.now() < deadline) {
@@ -366,8 +385,64 @@ export async function startRun({ root, project, taskName, config, portOverride, 
     rec = readRecord(root, runId)
     if (rec && rec.status !== 'starting') break
   }
+  if (!rec || rec.status === 'starting') {
+    writeRecord(root, runId, {
+      status: 'failed',
+      error: '守护进程未在 8 秒内上报 pid',
+      endedAt: new Date().toISOString(),
+    })
+    throw new Error(`启动超时：守护进程未上报 pid（日志 ${logPath}，可加 DEVCTL_DEBUG=1 看堆栈）`)
+  }
+  if (rec.status === 'failed') {
+    throw new Error(`启动失败：${rec.error || '子进程没能拉起'}（日志 ${logPath}）`)
+  }
+
+  // 子进程可能"起来了又立刻挂"（缺依赖、脚本自身报错）：daemon 先写 running 再写
+  // failed，startRun 很可能在 running 那一刻就返回了。实测 npm 脚本快挂要 550~650ms，
+  // 所以给 900ms 的存活确认窗口；健康进程（如 dev server）会安静地熬完这个窗口。
+  if (rec.status === 'running') {
+    const graceDeadline = Date.now() + 900
+    while (Date.now() < graceDeadline) {
+      await sleep(100)
+      rec = readRecord(root, runId) || rec
+      if (rec.status !== 'running' && rec.status !== 'starting') break
+    }
+    if (rec.status === 'failed' || rec.status === 'exited') {
+      throw new Error(
+        `进程启动后立即退出（exit ${rec.exitCode ?? '?'}）${rec.error ? `：${rec.error}` : ''}（日志 ${logPath}）`
+      )
+    }
+    if (rec.status === 'running' && !isAlive(rec.pid)) {
+      writeRecord(root, runId, { status: 'stale', endedAt: new Date().toISOString() })
+      throw new Error(`进程已退出（日志 ${logPath}）`)
+    }
+  }
 
   return { ...rec, runId, warnings: [...spec.warnings, ...(portWarning ? [portWarning] : [])] }
+}
+
+/* ------------------------------ 进程树收尸 ------------------------------ */
+
+/**
+ * 杀掉整棵进程树。
+ * Windows 下 shell:true 启动的是 cmd.exe，只 kill(cmd.exe) 会留下真正干活的
+ * java/node 子进程（典型场景：mvn 超时后 java 还在跑，端口也被占着）。
+ */
+export function killTree(pid) {
+  if (!pid) return
+  if (process.platform === 'win32') {
+    try {
+      spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' })
+      return
+    } catch {
+      /* 回退到单进程 kill */
+    }
+  }
+  try {
+    process.kill(pid, 'SIGKILL')
+  } catch {
+    /* 已退出 */
+  }
 }
 
 /* ------------------------------ 构建（阻塞） ------------------------------ */
@@ -440,11 +515,7 @@ export function buildTask({ root, project, taskName, config, json, onData, timeo
     if (timeoutMs) {
       timer = setTimeout(() => {
         timedOut = true
-        try {
-          child.kill()
-        } catch {
-          /* ignore */
-        }
+        killTree(child.pid)
       }, timeoutMs)
     }
 
@@ -479,7 +550,7 @@ export function buildTask({ root, project, taskName, config, json, onData, timeo
         endedAt: new Date().toISOString(),
         durationMs,
       })
-      const errors = extractErrors(tail, spec.encoding)
+      const errors = extractErrors(tail, spec.encoding, stderrText, code)
       resolve({
         runId,
         exitCode: code,
@@ -495,7 +566,7 @@ export function buildTask({ root, project, taskName, config, json, onData, timeo
 }
 
 /** 从输出里提炼错误行，供 agent 使用 */
-export function extractErrors(lines, encoding) {
+export function extractErrors(lines, encoding, stderrText = '', exitCode = 0) {
   const out = []
   const patterns = [
     /\[ERROR\]\s+(.+)/,
@@ -521,6 +592,19 @@ export function extractErrors(lines, encoding) {
       }
     }
     if (out.length >= 50) break
+  }
+
+  // 兜底：构建失败但输出里没有标准错误格式（脚本自己 process.exit(2)、
+  // 工具只打了一行人话、或 stderr 被工具吞了）时，返回末尾几行，
+  // 避免 agent 拿到 "errors: []" 却看到一个非 0 退出码。
+  if (!out.length && exitCode !== 0) {
+    const source = String(stderrText || '').trim()
+      ? String(stderrText).split(/\r?\n/)
+      : lines
+    const fallback = source.map((l) => String(l).trim()).filter(Boolean).slice(-5)
+    for (const line of fallback) {
+      out.push({ message: line.slice(0, 500), file: null, line: null, fallback: true })
+    }
   }
   return out
 }
@@ -632,6 +716,32 @@ export function sweepBuildLocks(root, isRunning) {
 }
 
 /* ------------------------------ 保留期清理 ------------------------------ */
+
+/**
+ * CLI 侧的家务：构建锁清扫 + 过期记录清理，节流到 6 小时一次。
+ * 之前这两件事只有 DSH 面板的 /status 在做，纯命令行用户（不装插件）
+ * 的记录和日志会无限增长，pid:0 的残留锁也没人扫。
+ */
+export function housekeep(root, { minIntervalMs = 6 * 3600 * 1000 } = {}) {
+  const paths = statePaths(root)
+  if (!existsSync(paths.base)) return null
+  const marker = join(paths.base, 'last-housekeep.json')
+  try {
+    if (existsSync(marker) && Date.now() - statSync(marker).mtimeMs < minIntervalMs) return null
+  } catch {
+    /* 读不到就当作该跑 */
+  }
+  try {
+    sweepBuildLocks(root, (id, task) =>
+      listRecords(root).some((r) => r.projectId === id && r.task === task && r.status === 'running')
+    )
+    const removed = gcState(root)
+    writeFileSync(marker, JSON.stringify({ at: new Date().toISOString(), ...removed }), 'utf8')
+    return removed
+  } catch {
+    return null
+  }
+}
 
 /**
  * 清理过期的运行记录与日志。runs/logs 不清理会无限累积，

@@ -45,6 +45,8 @@ export function statusIcon(status) {
       return c.green('✓')
     case 'failed':
       return c.red('✗')
+    case 'stale':
+      return c.yellow('!')
     case 'timeout':
       return c.yellow('⏱')
     case 'stopped':

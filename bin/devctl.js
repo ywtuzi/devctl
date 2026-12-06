@@ -4,46 +4,13 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { findRoot, loadConfig, statePaths, loadPrefs, savePrefs, togglePrefs } from '../src/config.js'
 import { scan, scanDetailed, summarize } from '../src/scan.js'
-import { startRun, buildTask, stopRun, listRecords, readLogTail, isAlive, readRecord, acquireBuildLock, adoptBuildLock, releaseBuildLock } from '../src/runner.js'
+import { startRun, buildTask, stopRun, listRecords, readLogTail, isAlive, readRecord, acquireBuildLock, adoptBuildLock, releaseBuildLock, reconcileRecords, housekeep } from '../src/runner.js'
 import { isPortFree } from '../src/ports.js'
 import { findFreePort } from '../src/ports.js'
 import { listNodeVersions, resolveJava, resolveMaven } from '../src/toolchain.js'
 import { c, renderTable, statusIcon, fmtDuration, printWarnings } from '../src/ui.js'
 import { sleep, padEnd } from '../src/util.js'
-
-/* ------------------------------ 参数解析 ------------------------------ */
-
-function parseArgs(argv) {
-  const opts = { _: [] }
-  for (let i = 0; i < argv.length; i++) {
-    const a = argv[i]
-    if (a === '--json') opts.json = true
-    else if (a === '--follow' || a === '-f') opts.follow = true
-    else if (a === '--force') opts.force = true
-    else if (a === '--quiet' || a === '-q') opts.quiet = true
-    else if (a === '--help' || a === '-h') opts.help = true
-    else if (a === '--root') opts.root = argv[++i]
-    else if (a === '--node') opts.node = argv[++i]
-    else if (a === '--port') opts.port = Number(argv[++i])
-    else if (a === '--timeout') opts.timeout = Number(argv[++i])
-    else if (a === '--module') opts.module = argv[++i]
-    else if (a === '--profile') opts.profile = argv[++i]
-    else if (a === '--lines') opts.lines = Number(argv[++i])
-    else if (a === '--type') opts.type = argv[++i]
-    else if (a.startsWith('--root=')) opts.root = a.slice(7)
-    else if (a.startsWith('--node=')) opts.node = a.slice(7)
-    else if (a.startsWith('--port=')) opts.port = Number(a.slice(7))
-    else if (a.startsWith('--timeout=')) opts.timeout = Number(a.slice(10))
-    else if (a.startsWith('--module=')) opts.module = a.slice(9)
-    else if (a.startsWith('--profile=')) opts.profile = a.slice(10)
-    else if (a.startsWith('--lines=')) opts.lines = Number(a.slice(8))
-    else if (a === '--all') opts.all = true
-    else if (a === '--msg') opts.msg = argv[++i]
-    else if (a.startsWith('--msg=')) opts.msg = a.slice(6)
-    else if (!a.startsWith('-')) opts._.push(a)
-  }
-  return opts
-}
+import { parseArgs } from '../src/args.js'
 
 function resolveContext(opts) {
   const root = opts.root ? resolve(opts.root) : findRoot(process.cwd()) || process.cwd()
@@ -419,6 +386,8 @@ async function cmdBuild(opts, ctx) {
 }
 
 async function cmdStatus(opts, ctx) {
+  // 先自愈：进程已经死了的 running 记录纠正成 stale，避免显示"运行中"却停不掉
+  const healed = reconcileRecords(ctx.root)
   const records = listRecords(ctx.root)
   const live = records.filter((r) => r.status === 'running' && isAlive(r.pid))
   const recent = records
@@ -432,6 +401,7 @@ async function cmdStatus(opts, ctx) {
   }
 
   console.log(`${c.bold('运行中')} ${c.dim(`(${live.length})`)}`)
+  if (healed.length) console.log(c.dim(`  已纠正 ${healed.length} 条僵尸记录（进程已退出）`))
   if (!live.length) console.log(c.dim('  无'))
   for (const r of live) {
     console.log(
@@ -466,7 +436,7 @@ async function cmdLogs(opts, ctx) {
       for (const l of lines.slice(seen)) console.log(l)
       seen = lines.length
       const r = readRecord(ctx.root, runId)
-      if (r && ['exited', 'failed', 'stopped'].includes(r.status)) break
+      if (r && ['exited', 'failed', 'stopped', 'timeout', 'stale'].includes(r.status)) break
       await sleep(800)
     }
     return
@@ -714,7 +684,9 @@ function cmdDoctor(opts, ctx) {  const cfg = ctx.config
     }${java.ok ? (java.hasJavac ? '' : c.yellow('  (无 javac，是 JRE)')) : ''}`
   )
   lines.push(
-    `  MAVEN     ${maven.home || c.dim('(用 PATH 上的 mvn)')} ${maven.ok || !maven.home ? c.green('✓') : c.red('✗')}`
+    `  MAVEN     ${
+      maven.home || (maven.source === 'PATH' ? maven.cmd : c.dim('(用 PATH 上的 mvn)'))
+    } ${maven.ok ? c.green('✓') : c.red('✗')}`
   )
   lines.push(`  defaultNode ${cfg.toolchain.defaultNode || c.dim('(不绑定)')}`)
 
@@ -810,6 +782,14 @@ async function main() {
   }
 
   const ctx = resolveContext(opts)
+
+  // 顺手做家务（节流 6 小时）：清过期记录/日志、清残留构建锁。
+  // 纯 CLI 用户没有插件帮忙做这件事，不做的话 .devctl 会一直长。
+  try {
+    housekeep(ctx.root)
+  } catch {
+    /* 家务失败不影响主命令 */
+  }
 
   switch (cmd) {
     case 'list':
