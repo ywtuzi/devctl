@@ -221,7 +221,7 @@ export function detect(dir) {
 
 | 场景 | 做法 |
 |---|---|
-| 开发态（同仓） | `dsh plugin --profile <p> add <repo>/dsh-plugin`；插件按「同仓签出」找到核心 |
+| 开发态（同仓） | `dsh plugin --profile <p> add "link:<repo>/dsh-plugin"`；插件按「同仓签出」找到核心 |
 | 独立安装 | 让插件能找到核心：安装 `devctl` npm 包，或在 patch 里写 `corePath` / `cliPath` |
 | 发布到市场 | `npm run plugin:bundle` → `dist/dsh-plugin`（内含 `vendor/` 核心副本），把这个目录发布/安装 |
 

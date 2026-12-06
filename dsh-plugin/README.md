@@ -93,8 +93,16 @@ devctl（核心，独立 npm 包）        dsh-devctl-panel（本目录）
 ### 方式 1：同仓开发态（推荐用于改插件）
 
 ```bash
-dsh plugin --profile <profile> add <本仓库路径>/dsh-plugin
+# 用 link: 让 profile 里是指向本仓库的符号链接，改插件 / 改核心都能立即生效
+dsh plugin --profile <profile> add "link:<本仓库绝对路径>/dsh-plugin"
 ```
+
+`dsh plugin add` 会在 profile 的 `package.json` 里登记依赖，并自动把
+`dsh-devctl-panel` 追加进 `dsh.profile.bundles`（本机实测；若你的 DSH 版本没自动登记，
+手动在 `dsh.profile.bundles` 末尾加一行 `dsh-devctl-panel`）。
+
+装好后：**Host 半立即生效**（loader 会重新 apply），**浏览器里的面板需要刷新页面**；
+之后再改 `index.js` 需要「停用再启用」插件或重启 DSH，改 `client.js` 刷新页面即可。
 
 插件按「同仓签出」找到核心（`dsh-plugin/..`）。如果 DSH 用 `file:` 复制安装而不是
 `link:`，在同仓基础上前补一条配置即可：
@@ -132,7 +140,17 @@ dsh plugin --profile <profile> add 'git+https://github.com/<owner>/<repo>.git#<4
 
 ## 配置
 
-默认不写配置也能工作：工作区根取 DSH 的当前工作目录（向上找 `devctl.config.json`），
+默认不写配置也能工作，工作区根的解析顺序是：
+
+1. 配置里的 `root`
+2. 从 DSH 的工作目录（`workingDirectory.defaultDirectory`）向上找 `devctl.config.json`
+3. 从核心签出目录向上找**工作区标记**（`devctl.config.json` 或跑过 devctl 留下的 `.devctl/`）
+4. 以上都没有就用 DSH 的工作目录
+
+第 3 条是为「DSH 不是从工作区启动」准备的：例如托盘用 `~\.dsh-tray` 当启动目录时，
+默认工作目录是托盘目录，面板会显示 0 个项目；而 devctl 核心的签出通常就在被管理的
+工作区里，从它向上找标记就能落到正确的工作区。
+
 核心按上面的顺序自动查找。需要固定路径时在 `cordis.patch.yml` 里补：
 
 ```yaml
