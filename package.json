@@ -37,6 +37,7 @@
     "devctl.config.example.json",
     "README.md",
     "ARCHITECTURE.md",
+    "CHANGELOG.md",
     "LICENSE"
   ],
   "scripts": {
