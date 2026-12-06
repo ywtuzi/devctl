@@ -392,7 +392,7 @@ npm run plugin:bundle          # 生成 dist/dsh-plugin（内含 vendor/ 核心�
 ## 测试
 
 ```bash
-npm test              # 核心：参数 / 校验 / 探测器 / 扫描 / 运行态 / 锁 / 预演 / git
+npm test              # 核心：逐文件执行并设 90s 超时（参数 / 扫描 / 生命周期 / git…）
 npm run plugin:test   # 插件：边界 + 核心定位 + HTTP 鉴权/同源/Content-Type
 npm run release:check # 版本、CHANGELOG、peerDependencies、发布必需文件
 npm run release:check:tag # 打 tag 前额外要求已清理 Unreleased 段

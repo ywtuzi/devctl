@@ -20,6 +20,7 @@
 
 - GitHub Actions：Windows/Ubuntu 运行核心测试、插件测试、npm 打包预检与插件 bundle；
   tag 构建插件发布产物。
+- `test/run-all.mjs` 逐文件打印测试进度，单文件 90 秒超时，CI 不再因一个挂起用例无限等待。
 - `test/lifecycle.mjs`：真实 daemon 的 `startRun → status → logs → stop`、
   env 不落盘与 PID 复用防护。
 - `release:check` / `release:notes`：检查版本元信息并输出两个项目的合并 release notes；

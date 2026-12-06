@@ -55,7 +55,7 @@
   ],
   "scripts": {
     "devctl": "node bin/devctl.js",
-    "test": "node test/util.mjs && node test/args.mjs && node test/errors.mjs && node test/validate.mjs && node test/detectors.mjs && node test/scan.mjs && node test/runid.mjs && node test/ports.mjs && node test/module.mjs && node test/state.mjs && node test/lifecycle.mjs && node test/api.mjs && node test/git.mjs",
+    "test": "node test/run-all.mjs",
     "test:args": "node test/args.mjs",
     "test:errors": "node test/errors.mjs",
     "test:util": "node test/util.mjs",

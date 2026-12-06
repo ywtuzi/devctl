@@ -515,6 +515,10 @@ export async function startRun({ root, project, taskName, config, portOverride, 
   })
   child.stdin?.end(daemonSpec)
   child.unref()
+  // detached 进程本身已 unref，但 stdio pipe 在 POSIX 上是独立 handle；
+  // 不 unref 会让调用方（尤其是测试进程）在 daemon 退出前一直被事件循环挂住。
+  child.stdin?.unref?.()
+  child.stderr?.unref?.()
   // 同时记录 daemon 身份：starting 阶段子进程还没上报 pid 时，stop 也能安全收掉整棵树。
   writeRecord(root, runId, {
     daemonPid: child.pid || null,
