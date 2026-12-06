@@ -70,7 +70,10 @@ for (const file of FILES) {
       }
     })
   })
-  if (code !== 0) process.exit(code)
+  if (code !== 0) {
+    console.log(`::error title=Core test failed::${file} exited with code ${code}`)
+    process.exit(code)
+  }
 }
 
 console.log('\n[test] all passed')
