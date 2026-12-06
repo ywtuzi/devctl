@@ -2,7 +2,8 @@
 // devctl —— 多仓工作区项目运行器
 import { mkdirSync, writeFileSync, readFileSync, existsSync } from 'node:fs'
 import { join, resolve } from 'node:path'
-import { findRoot, loadConfig, statePaths, loadPrefs, savePrefs, togglePrefs, ensureConfigFile, CONFIG_FILENAME } from '../src/config.js'
+import { findRoot, loadConfig, statePaths, loadPrefs, savePrefs, togglePrefs, CONFIG_FILENAME } from '../src/config.js'
+import { ensureConfigFile } from '../src/configfile.js'
 import { scan, scanDetailed, summarize, toWireProject } from '../src/scan.js'
 import { startRun, buildTask, stopRun, readLog, readStatus, isAlive, readRecord, acquireBuildLock, adoptBuildLock, releaseBuildLock, housekeep } from '../src/runner.js'
 import { isPortFree } from '../src/ports.js'

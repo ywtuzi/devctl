@@ -30,15 +30,14 @@ export {
   CONFIG_FILENAME,
   STATE_DIRNAME,
   DEFAULT_CONFIG,
-  CONFIG_TEMPLATE,
   findRoot,
   loadConfig,
-  ensureConfigFile,
   statePaths,
   loadPrefs,
   savePrefs,
   togglePrefs,
 } from './config.js'
+export { CONFIG_TEMPLATE, ensureConfigFile } from './configfile.js'
 
 /* ------------------------------ 扫描与项目 ------------------------------ */
 export { scan, scanDetailed, summarize, toWireProject } from './scan.js'

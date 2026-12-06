@@ -15,7 +15,7 @@
  * 每一步都要同时看到 package.json(name=devctl) 与 src/api.js，
  * 避免把「碰巧有 bin/devctl.js 的无关目录」当成核心。
  */
-import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { createRequire } from 'node:module'
@@ -109,42 +109,20 @@ export function resolveCore({ config = {}, root = process.cwd(), from = SELF_DIR
   return { dir: null, source: null, cli: null, tried }
 }
 
-/** 版本 + src 最新 mtime：内容或版本一变就重新 import（开发态改核心立即生效） */
-function versionKey(coreDir) {
-  let ver = ''
-  try {
-    ver = String(JSON.parse(readFileSync(join(coreDir, 'package.json'), 'utf8').replace(/^\uFEFF/, '')).version || '')
-  } catch {
-    /* 没有版本号时只靠 mtime */
-  }
-  let max = 0
-  const walk = (dir) => {
-    let entries
-    try {
-      entries = readdirSync(dir, { withFileTypes: true })
-    } catch {
-      return
-    }
-    for (const e of entries) {
-      const p = join(dir, e.name)
-      if (e.isDirectory()) walk(p)
-      else {
-        try {
-          max = Math.max(max, statSync(p).mtimeMs)
-        } catch {
-          /* 忽略不可读文件 */
-        }
-      }
-    }
-  }
-  walk(join(coreDir, 'src'))
-  return `${ver}@${Math.round(max)}`
-}
-
 let cache = null
 
 /**
  * 加载核心的公开接口。
+ *
+ * 注意：这里**故意**用稳定 URL（不加 ?v= 之类的缓存破坏参数）。
+ * Node 的 ESM 缓存按 URL 生效；给入口加版本参数只会重新执行 api.js，
+ * 它 import 的 config.js / runner.js 仍然是进程里早已缓存的旧模块，
+ * 两边一旦有新导出差异就是硬错误（实测：新 api.js + 旧 config.js →
+ * "does not provide an export named ..."），整个面板直接 503。
+ *
+ * 代价是核心代码改动要重启 DSH 才生效（插件 index.js 的改动仍然可以
+ * 停用/启用插件重新加载）。一个稳定、可解释的边界，比偶发的半新半旧好。
+ *
  * @param {{dir: string}|null} target resolveCore 的结果
  * @returns {Promise<object>} src/api.js 的导出
  */
@@ -155,14 +133,13 @@ export async function loadCore(target) {
     throw err
   }
   const coreDir = target.dir
-  const ver = versionKey(coreDir)
-  if (cache && cache.dir === coreDir && cache.ver === ver) return cache.api
+  if (cache && cache.dir === coreDir) return cache.api
 
-  const api = await import(`${pathToFileURL(join(coreDir, API_ENTRY)).href}?v=${ver}`)
+  const api = await import(pathToFileURL(join(coreDir, API_ENTRY)).href)
   const apiVersion = Number(api.API_VERSION || 0)
   if (apiVersion < MIN_API_VERSION) {
     throw new Error(`devctl 核心过旧：API_VERSION=${apiVersion}，插件需要 >= ${MIN_API_VERSION}`)
   }
-  cache = { dir: coreDir, ver, api }
+  cache = { dir: coreDir, api }
   return api
 }
