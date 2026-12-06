@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 // devctl —— 多仓工作区项目运行器
-import { mkdirSync, writeFileSync, readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
-import { findRoot, loadConfig, statePaths, loadPrefs, savePrefs, togglePrefs } from '../src/config.js'
+import { mkdirSync, writeFileSync, readFileSync, existsSync } from 'node:fs'
+import { join, resolve } from 'node:path'
+import { findRoot, loadConfig, statePaths, loadPrefs, savePrefs, togglePrefs, ensureConfigFile, CONFIG_FILENAME } from '../src/config.js'
 import { scan, scanDetailed, summarize, toWireProject } from '../src/scan.js'
 import { startRun, buildTask, stopRun, readLog, readStatus, isAlive, readRecord, acquireBuildLock, adoptBuildLock, releaseBuildLock, housekeep } from '../src/runner.js'
 import { isPortFree } from '../src/ports.js'
@@ -647,6 +647,29 @@ async function cmdGit(opts, ctx) {
   fail(`未知 git 子命令: ${sub}\n  可用: status / branches / files / fetch / pull / switch / update / delete / merge / abort / stage / unstage / commit / push`)
 }
 
+/** 工作区配置文件：查看路径 / 不存在时按模板创建 */
+async function cmdConfig(opts, ctx) {
+  const file = join(ctx.root, CONFIG_FILENAME)
+  if (opts.init) {
+    const r = ensureConfigFile(ctx.root)
+    if (opts.json) {
+      console.log(JSON.stringify(r, null, 2))
+      return
+    }
+    console.log(`${r.created ? c.green('✓') + ' 已创建' : c.dim('· 已存在')} ${c.bold(r.path)}`)
+    if (r.created) console.log(c.dim('  只写差异：要覆盖的端口 / Node 版本 / 额外任务才加进去'))
+    return
+  }
+  const present = existsSync(file)
+  if (opts.json) {
+    console.log(JSON.stringify({ path: file, exists: present, root: ctx.root }, null, 2))
+    return
+  }
+  console.log(`${present ? c.green('✓') : c.yellow('!')} 配置文件${present ? '' : '（尚未创建）'} ${c.bold(file)}`)
+  console.log(c.dim(`  工作区根 ${ctx.root}`))
+  if (!present) console.log(`  ${c.bold('devctl config --init')} ${c.dim('按默认模板创建一份')}`)
+}
+
 function cmdDoctor(opts, ctx) {
   const cfg = ctx.config
   const versions = listNodeVersions(cfg.toolchain.nvmRoot)
@@ -741,6 +764,7 @@ ${c.bold('devctl')} —— 多仓工作区项目运行器
                      stage|unstage <项目> <路径...>  暂存 / 取消暂存
                      commit <项目> --msg "..." [--all]  提交暂存区
                      push <项目>               推送（无 upstream 时 push -u）
+  ${c.blue('config')} [--init]           查看配置文件路径；--init 按模板创建
   ${c.blue('doctor')}                   工具链自检
   ${c.blue('--version')}                显示版本
 
@@ -820,6 +844,8 @@ async function main() {
       return cmdToggle(opts, ctx, 'include')
     case 'git':
       return cmdGit(opts, ctx)
+    case 'config':
+      return cmdConfig(opts, ctx)
     case 'doctor':
       return cmdDoctor(opts, ctx)
     default:

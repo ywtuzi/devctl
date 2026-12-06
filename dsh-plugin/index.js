@@ -11,7 +11,7 @@
  * （run / build / stop / exclude / include / git 写操作）才走 CLI，保证「面板执行」
  * 与「终端执行」是同一条路径。
  */
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join, resolve, sep } from 'node:path'
 import { execFile, spawn } from 'node:child_process'
 import { resolveCore, loadCore, cliOfCore, MIN_API_VERSION } from './core.js'
@@ -27,6 +27,15 @@ const BUILD_LOCK_TTL_MS = 60 * 1000
 const MAX_BODY_BYTES = 1024 * 1024
 const GIT_DETAIL_CACHE_MAX = 8
 const GIT_LOG_CACHE_MAX = 200
+
+/** 插件自身版本（/config 回显，排查「面板跑的是哪份代码」） */
+const PLUGIN_VERSION = (() => {
+  try {
+    return JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')).version
+  } catch {
+    return '0.0.0'
+  }
+})()
 
 /* ---------------------------- HTTP 基础设施 ---------------------------- */
 
@@ -321,6 +330,7 @@ export function apply(ctx, config) {
         cli: cli || null,
         core: coreDir || null,
         coreSource: coreSource || null,
+        pluginVersion: PLUGIN_VERSION,
         apiVersion: api ? api.API_VERSION : null,
         coreVersion: api ? api.VERSION : null,
         minApiVersion: MIN_API_VERSION,
@@ -343,8 +353,15 @@ export function apply(ctx, config) {
 
     try {
       if (action === 'open-config' && method === 'POST') {
-        const file = join(root, 'devctl.config.json')
-        if (!existsSync(file)) return send(res, 404, { error: `配置文件不存在: ${file}` })
+        // 文件不存在时按默认模板创建：用户点「打开配置」的意图是去改配置，
+        // 回一个 404 只会让人以为是坏掉了。
+        let target
+        try {
+          target = api.ensureConfigFile(root)
+        } catch (e) {
+          return send(res, 500, { error: `无法创建配置文件: ${String((e && e.message) || e)}` })
+        }
+        const file = target.path
         // 不再用 cmd /c + 手工拼引号（路径里有引号就能破坏结构）
         if (process.platform === 'win32') {
           spawn('explorer.exe', [file], { detached: true, stdio: 'ignore' }).unref()
@@ -354,7 +371,7 @@ export function apply(ctx, config) {
             stdio: 'ignore',
           }).unref()
         }
-        return send(res, 200, { opened: true, file })
+        return send(res, 200, { opened: true, file, created: target.created })
       }
 
       if (action === 'projects' && method === 'GET') {

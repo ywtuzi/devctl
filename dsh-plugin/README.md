@@ -64,7 +64,7 @@ devctl（核心，独立 npm 包）        dsh-devctl-panel（本目录）
 | 方法 | 路径 | 说明 | 执行方式 |
 |---|---|---|---|
 | GET | `/config` | 解析出的 root / 核心目录 / CLI / API 版本 / 找过的位置 | 进程内 |
-| POST | `/open-config` | 用系统默认编辑器打开 `devctl.config.json` | 进程内 |
+| POST | `/open-config` | 用系统默认编辑器打开 `devctl.config.json`（不存在时按模板创建再打开） | 进程内 |
 | GET | `/projects` | 项目列表 + 摘要 + `gitBranches`（Tier 0 分支速览） | 进程内（失败回退 `list --json`） |
 | GET | `/status` | 运行中 / 最近任务（统一 stale 词汇 + 僵尸自愈） | 进程内 |
 | GET | `/logs` | `?runId=&lines=&offset=` 首屏行 / 增量字节片 | 进程内 |

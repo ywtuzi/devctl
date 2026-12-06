@@ -1,7 +1,7 @@
 // 公开 API（src/api.js）：宿主（DSH 面板）只允许通过这里复用核心逻辑。
 // 这个文件是契约测试：改动导出、项目 wire 形状、状态词汇都会在这里失败。
 import assert from 'node:assert/strict'
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import * as api from '../src/api.js'
@@ -102,6 +102,29 @@ try {
   assert.doesNotThrow(() => api.assertSafeRunId(runId))
 } finally {
   rmSync(root, { recursive: true, force: true })
+}
+
+// 7) 配置文件模板：面板 ⚙ 与 devctl config --init 共用
+{
+  const csRoot = mkdtempSync(join(tmpdir(), 'devctl-config-'))
+  try {
+    const created = api.ensureConfigFile(csRoot)
+    assert.equal(created.created, true)
+    const parsed = JSON.parse(readFileSync(created.path, 'utf8'))
+    assert.ok(Array.isArray(parsed.exclude) && parsed.exclude.length > 0)
+    assert.ok(parsed.toolchain && 'javaHome' in parsed.toolchain)
+    // 模板必须能被正常加载（_comment 之类的说明键不影响行为）
+    const loaded = api.loadConfig(csRoot)
+    assert.deepEqual(loaded.exclude, parsed.exclude)
+    assert.deepEqual(loaded.overrides, {})
+    // 已存在时不能覆盖用户内容
+    writeFileSync(created.path, JSON.stringify({ overrides: { x: { basePort: 1234 } } }), 'utf8')
+    const again = api.ensureConfigFile(csRoot)
+    assert.equal(again.created, false)
+    assert.equal(JSON.parse(readFileSync(again.path, 'utf8')).overrides.x.basePort, 1234)
+  } finally {
+    rmSync(csRoot, { recursive: true, force: true })
+  }
 }
 
 console.log('api.mjs OK')

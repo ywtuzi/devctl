@@ -17,6 +17,7 @@ export function parseArgs(argv) {
     else if (a === '--help' || a === '-h') opts.help = true
     else if (a === '--version' || a === '-v') opts.version = true
     else if (a === '--all') opts.all = true
+    else if (a === '--init') opts.init = true
     else if (a === '-n' || a === '--n') opts.n = Number(argv[++i])
     else if (a === '--root') opts.root = argv[++i]
     else if (a === '--node') opts.node = argv[++i]

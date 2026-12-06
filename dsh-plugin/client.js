@@ -2452,7 +2452,7 @@ window.__ModuleLoader__.load({
                   onClick: async () => {
                     try {
                       const r = await post('/open-config', {})
-                      notify({ text: `已在编辑器中打开：${r.file}` })
+                      notify({ text: r.created ? `已创建并打开：${r.file}` : `已在编辑器中打开：${r.file}` })
                     } catch (e) {
                       notify({ error: `打开配置失败: ${e.message}` })
                     }

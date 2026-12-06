@@ -91,6 +91,7 @@ node /path/to/devctl/bin/devctl.js build my-api-service
 | `devctl ports [端口...]` | 端口占用检查 |
 | `devctl exclude\|include <项目>` | 从列表剔除 / 选回 |
 | `devctl git <子命令> [项目] [分支] [--json]` | git 集成，见下 |
+| `devctl config [--init]` | 查看配置文件路径；`--init` 按默认模板创建 |
 | `devctl doctor [--json]` | 工具链自检 |
 | `devctl --version` | 版本号 |
 
