@@ -1,7 +1,16 @@
 # 路线图
 
-> 基线：`devctl v0.2.0`（API v1）+ `dsh-devctl-panel v2.0.0`（2026-12）。
+> 基线：`@ywtuzi/devctl 0.3.0`（API v1）+ `dsh-devctl-panel 2.1.0`（2026-12）。
 > 两个项目独立发版；插件只承诺核心的 `API_VERSION`。
+
+## 排序依据
+
+1. **会做错事的问题优先**：误杀进程、敏感信息落盘、重复构建、状态谎报。
+2. **能把问题稳定复现的工程能力其次**：CI、生命周期测试、HTTP 集成测试。
+3. **再处理使用面与跨平台**：Linux/macOS 工具链、配置校验、扫描性能。
+4. **最后才是分发与生态**：npm、插件市场、MCP、VS Code、拆仓。
+
+功能广度不能抵消一个会误杀进程或重复发布的缺陷，所以下一阶段不优先加新探测器或新 UI。
 
 ## 方向
 
@@ -21,17 +30,17 @@
 - 状态词汇唯一：`starting / running / exited / failed / stopped / timeout / stale`。
 - 不为了"看起来高级"引入文件监听、增量索引、跨进程流式日志——复杂度要换来确定收益。
 
-## P0 — 发布后立刻做（v0.3.0 / v2.1.0）
+## P0 — v0.3.0 / v2.1.0 发布硬化
 
-| # | 任务 | 验收 |
-|---|---|---|
-| 1 | **CI**：GitHub Actions，`windows-latest` + `ubuntu-latest`，跑 `npm test`、`npm run plugin:test`、`npm pack --dry-run`；tag 触发构建发布产物 | PR 上红灯能拦住回归；tag 产出 `dist/dsh-plugin` 压缩包 |
-| 2 | **生命周期测试**：把 `startRun → status → logs → stop`、`build` 并发锁、daemon 早退这些手工验证写成 `test/lifecycle.mjs`（临时工作区 + 短超时） | 不依赖真实项目，Windows/CI 稳定通过 |
-| 3 | **插件 HTTP 集成测试**：用假 `ctx`/`req`/`res` 覆盖 `/projects` `/status` `/preview` `/logs` `/git-*` 与 4 类守卫 | 新增端点必须有测试，进 `plugin:test` |
-| 4 | **stop 的 PID 复用防护**：记录写入时保存进程启动指纹（Windows `GetProcessTimes` / Linux `/proc/<pid>/stat`），停止前校验；无法校验时只标 stale 不 kill | 伪造记录指向任意存活进程时，stop 拒绝并说明原因 |
-| 5 | **spec 里的环境变量**：不再把完整 env 落盘（改为 daemon 通过 stdin 接收，或只落增量 + 敏感键脱敏）；失败路径确保删除 | 磁盘上不存在含 token 的 `.spec.json` |
-| 6 | **本机 API 鉴权**：面板启动时生成一次性 token 注入客户端，`/devctl-api/*` 校验；或至少校验 `Sec-Fetch-Site` + Origin | 非面板页面无法调用写端点 |
-| 7 | **发布流程**：核心 `npm publish` 演练（先 `--dry-run`）、CHANGELOG 按 conventional commits 生成 | 一条命令出两个版本的 release notes |
+| 状态 | # | 任务 | 验收 |
+|---|---|---|---|
+| 代码完成，待首轮 Actions | 1 | **CI**：GitHub Actions，`windows-latest` + `ubuntu-latest`，跑 `npm test`、`npm run plugin:test`、`npm pack --dry-run`；tag 触发构建发布产物 | PR 上红灯能拦住回归；tag 产出 `dist/dsh-plugin` 压缩包 |
+| 完成 | 2 | **生命周期测试**：把 `startRun → status → logs → stop`、`build` 并发锁、daemon 早退这些手工验证写成 `test/lifecycle.mjs`（临时工作区 + 短超时） | 不依赖真实项目，Windows/CI 稳定通过 |
+| 完成 | 3 | **插件 HTTP 集成测试**：用假 `ctx`/`req`/`res` 覆盖 `/projects` `/status` `/preview` `/logs` `/git-*` 与 4 类守卫 | 新增端点必须有测试，进 `plugin:test` |
+| 完成 | 4 | **stop 的 PID 复用防护**：记录写入时保存进程启动指纹（Windows `Get-Process.StartTime` / Linux `/proc/<pid>/stat`），停止前校验；无法校验时只标 stale 不 kill | 伪造记录指向任意存活进程时，stop 拒绝并说明原因 |
+| 完成 | 5 | **spec 里的环境变量**：不再把完整 env 落盘（改为 daemon 通过 stdin 接收，或只落增量 + 敏感键脱敏）；失败路径确保删除 | 磁盘上不存在含 token 的 `.spec.json` |
+| 完成 | 6 | **本机 API 鉴权**：面板每次 apply 生成随机 token，通过 HttpOnly 会话 cookie 下发，`/devctl-api/*` 校验 | 非面板页面无法调用写端点 |
+| 完成 | 7 | **发布流程**：核心 `npm publish` 演练（先 `--dry-run`）、CHANGELOG 按 conventional commits 生成 | 一条命令出两个版本的 release notes |
 
 ## P1 — 稳定性与跨平台（v0.4 → v1.0-rc）
 
@@ -48,7 +57,7 @@
 
 | # | 任务 | 触发条件 / 备注 |
 |---|---|---|
-| 14 | **核心发 npm**：`devctl@1.0`，保持零依赖与 `exports` 契约 | P0/P1 完成后 |
+| 14 | **核心发 npm**：`@ywtuzi/devctl@1.0`，保持零依赖与 `exports` 契约 | P0/P1 完成后 |
 | 15 | **插件改官方双包**：`dependencies: { devctl: "^x" }`，去掉 `peerDependencies` 试探 | 核心上 npm 之后 |
 | 16 | **上架 DSH 插件市场**：market index 条目（`source: git` + `path: dsh-plugin` + commit + `engines.dsh`），发布产物自动化 | 需要市场索引 PR |
 | 17 | **第二消费方**：`devctl mcp`（把 list/run/build/status/logs 暴露成 MCP 工具）或 VS Code 扩展 | 也是拆仓判据之一 |
@@ -73,6 +82,7 @@
 
 ## 下一步（建议顺序）
 
-1. 加 CI + 生命周期/HTTP 集成测试（把这次的手工验证固化）。
-2. stop 指纹校验 + spec 不再落 env + 面板 token（一次安全专项，同一批测试里验证）。
-3. 核心 npm 打包演练 + 插件发布产物 zip（打通"发得出去"）。
+1. 推送 `feat/runtime-hardening` 并开 PR，让 CI 在 Windows/Ubuntu 真跑。
+2. CI 绿灯后登录 npm，复核 `@ywtuzi/devctl` scope 归属并创建 `devctl-v0.3.0` /
+   `dsh-devctl-panel-v2.1.0` tag。
+3. 开始 P1：平台抽象、配置 schema 校验、daemon/startRun 可测化。

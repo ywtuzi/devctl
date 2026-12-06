@@ -51,8 +51,16 @@ for (const f of ['index.js', 'core.js', 'client.js', 'cordis.patch.yml']) {
   assert.ok(existsSync(join(PLUGIN, f)), `缺少文件 ${f}`)
 }
 assert.ok(!pkg.files.includes('vendor/'), '仓库里的插件清单不应包含 vendor/（发布产物才加）')
-assert.equal(pkg.peerDependencies.devctl, '^' + JSON.parse(readFileSync(join(REPO, 'package.json'), 'utf8')).version, 'peerDependencies 应指向当前核心版本')
-assert.equal(pkg.peerDependenciesMeta.devctl.optional, true, 'devctl 必须是可选 peer，避免安装时强制联网/发布')
+assert.equal(
+  pkg.peerDependencies['@ywtuzi/devctl'],
+  '^' + JSON.parse(readFileSync(join(REPO, 'package.json'), 'utf8')).version,
+  'peerDependencies 应指向当前核心版本'
+)
+assert.equal(
+  pkg.peerDependenciesMeta['@ywtuzi/devctl'].optional,
+  true,
+  '@ywtuzi/devctl 必须是可选 peer，避免安装时强制联网/发布'
+)
 
 // 6) client.js 仍是 DSH 经典脚本形态（ModuleLoader 包装，不是 ESM）
 const client = readFileSync(join(PLUGIN, 'client.js'), 'utf8')

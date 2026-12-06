@@ -19,7 +19,7 @@ DeepSeek Harness（DSH）的悬浮面板插件，是 [devctl](../README.md) 的 
 `dsh-devctl-panel` 与 `devctl` 是**两个项目**：
 
 ```
-devctl（核心，独立 npm 包）        dsh-devctl-panel（本目录）
+@ywtuzi/devctl（核心，独立 npm 包）  dsh-devctl-panel（本目录）
   bin/  src/  src/api.js   ←──────  只 import 公开接口 src/api.js
   零依赖                            自己的 package.json / README / 测试
 ```
@@ -52,8 +52,8 @@ devctl（核心，独立 npm 包）        dsh-devctl-panel（本目录）
 1. 插件配置的 `corePath`（核心目录，或 `<dir>/src/api.js`）
 2. 插件配置的 `cliPath`（由 `<core>/bin/devctl.js` 反推）
 3. 同仓签出：`<repo>/dsh-plugin/..`
-4. 已安装的 npm 依赖 `devctl`（DSH 用 pnpm 装 bundle，依赖可被解析）
-5. 工作区：`<工作区根>/devctl` 或 `<工作区根>/node_modules/devctl`
+4. 已安装的 npm 依赖 `@ywtuzi/devctl`（DSH 用 pnpm 装 bundle，依赖可被解析）
+5. 工作区：`<工作区根>/devctl` 或 `<工作区根>/node_modules/@ywtuzi/devctl`
 6. 发布产物自带的 `vendor/`（`npm run plugin:bundle` 生成）
 
 都找不到时，所有端点返回 503 并列出找过的位置；`GET /devctl-api/config` 同样会回显，
@@ -63,6 +63,7 @@ devctl（核心，独立 npm 包）        dsh-devctl-panel（本目录）
 
 | 方法 | 路径 | 说明 | 执行方式 |
 |---|---|---|---|
+| GET | `/session` | 下发本次插件实例的 HttpOnly 会话 cookie | 进程内 |
 | GET | `/config` | 解析出的 root / 核心目录 / CLI / API 版本 / 找过的位置 | 进程内 |
 | POST | `/open-config` | 用系统默认编辑器打开 `devctl.config.json`（不存在时按模板创建再打开） | 进程内 |
 | GET | `/projects` | 项目列表 + 摘要 + `gitBranches`（Tier 0 分支速览） | 进程内（失败回退 `list --json`） |
@@ -80,6 +81,9 @@ devctl（核心，独立 npm 包）        dsh-devctl-panel（本目录）
 
 安全与健壮性：
 
+- 除 `/session` 外，所有 API 都要求本次插件实例生成的随机会话 cookie。cookie 使用
+  `HttpOnly + SameSite=Strict`，跨站页面无法读取，也不会在跨站写请求中携带。
+  这是防浏览器 CSRF 的边界，不把本机进程视为沙箱；能直接访问本机端口的程序本来就有同等权限。
 - `POST` 必须声明 `content-type: application/json`，且 `Origin` 存在时必须是同源——
   挡住任意网页对 `127.0.0.1:3080` 的简单请求（CSRF）。
 - 请求体上限 1MB，坏 JSON 返回 400（不再静默当成 `{}`）。

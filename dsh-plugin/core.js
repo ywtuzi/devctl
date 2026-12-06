@@ -1,5 +1,5 @@
 /**
- * 核心（devctl）定位与加载。
+ * 核心（@ywtuzi/devctl）定位与加载。
  *
  * 插件是**独立项目**：不 import 核心的内部源码，只通过核心的公开接口
  * `src/api.js`（API_VERSION）使用它。这样两个项目可以各自重构、各自发版。
@@ -8,11 +8,12 @@
  *   1. config.corePath   显式指定（目录，或 <dir>/src/api.js）
  *   2. config.cliPath    由 CLI 位置反推核心根
  *   3. 同仓签出         本文件在 <core>/dsh-plugin/ 下（开发态）
- *   4. 已安装的 npm 依赖  `devctl`（DSH 用 pnpm 装 bundle，依赖可被解析）
- *   5. 工作区            <root>/devctl 或 <root>/node_modules/devctl
+ *   4. 已安装的 npm 依赖  `@ywtuzi/devctl`（DSH 用 pnpm 装 bundle，依赖可被解析）
+ *   5. 工作区            <root>/devctl 或 <root>/node_modules/@ywtuzi/devctl
  *   6. 发布产物自带的副本 `vendor/`（node scripts/build-plugin-bundle.mjs 生成）
  *
- * 每一步都要同时看到 package.json(name=devctl) 与 src/api.js，
+ * 每一步都要同时看到 package.json(name=@ywtuzi/devctl，兼容旧签出的 name=devctl)
+ * 与 src/api.js，
  * 避免把「碰巧有 bin/devctl.js 的无关目录」当成核心。
  */
 import { existsSync, readFileSync } from 'node:fs'
@@ -21,15 +22,17 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { createRequire } from 'node:module'
 
 export const MIN_API_VERSION = 1
+export const CORE_PACKAGE = '@ywtuzi/devctl'
+const CORE_NAMES = new Set([CORE_PACKAGE, 'devctl'])
 const API_ENTRY = join('src', 'api.js')
 const SELF_DIR = dirname(fileURLToPath(import.meta.url))
 
-/** 目录是否是 devctl 核心（package.json name=devctl 且带公开接口） */
+/** 目录是否是 devctl 核心（当前作用域包名，或迁移前的旧签出，且带公开接口） */
 export function isCoreDir(dir) {
   if (!dir) return false
   try {
     const text = readFileSync(join(dir, 'package.json'), 'utf8').replace(/^\uFEFF/, '')
-    if (JSON.parse(text).name !== 'devctl') return false
+    if (!CORE_NAMES.has(JSON.parse(text).name)) return false
     return existsSync(join(dir, API_ENTRY))
   } catch {
     return false
@@ -84,19 +87,23 @@ export function resolveCore({ config = {}, root = process.cwd(), from = SELF_DIR
   let d = check(sibling, 'sibling')
   if (d) return hit(d, 'sibling')
 
-  // 已安装的 npm 依赖（DSH profile 的 pnpm 依赖树）
+  // 已安装的 npm 依赖（DSH profile 的 pnpm 依赖树）。
+  // 不解析无作用域 `devctl`：npm 上已有同名但完全无关的包，误命中比找不到更危险。
   try {
     const require = createRequire(import.meta.url)
-    const pkgPath = require.resolve('devctl/package.json')
+    const pkgPath = require.resolve(`${CORE_PACKAGE}/package.json`)
     d = check(dirname(pkgPath), 'npm dependency')
     if (d) return hit(d, 'npm dependency')
   } catch {
-    tried.push({ dir: 'devctl (node resolution)', source: 'npm dependency' })
+    tried.push({ dir: `${CORE_PACKAGE} (node resolution)`, source: 'npm dependency' })
   }
 
   for (const [dir, source] of [
     [join(root, 'devctl'), 'workspace/devctl'],
-    [join(root, 'node_modules', 'devctl'), 'workspace/node_modules/devctl'],
+    [
+      join(root, 'node_modules', '@ywtuzi', 'devctl'),
+      'workspace/node_modules/@ywtuzi/devctl',
+    ],
   ]) {
     d = check(dir, source)
     if (d) return hit(d, source)
@@ -128,7 +135,7 @@ let cache = null
  */
 export async function loadCore(target) {
   if (!target || !target.dir) {
-    const err = new Error('未找到 devctl 核心')
+    const err = new Error('未找到 @ywtuzi/devctl 核心')
     err.code = 'CORE_NOT_FOUND'
     throw err
   }

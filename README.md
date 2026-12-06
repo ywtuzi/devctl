@@ -47,7 +47,7 @@ devctl 把这些差异收敛成一次扫描的结果：**不需要配置就能�
 - **git 集成**：分支速览零 spawn；status / branches / files / fetch / pull / switch / merge /
   commit / push 全支持（面板里写操作都要先预演确认）
 - **全链路 `--json`**：agent 不需要解析人类输出
-- **公开编程接口**：`import { buildPlan, readStatus, readLog } from 'devctl'`，
+- **公开编程接口**：`import { buildPlan, readStatus, readLog } from '@ywtuzi/devctl'`，
   `API_VERSION` 版本化，插件 / MCP / 编辑器扩展都能进程内复用
 
 ## 依赖
@@ -320,17 +320,16 @@ export function extraProjects(ctx)   // 可选：贡献目录扫描之外的项�
 ```
 .devctl/
   manifest.json          扫描结果（devctl scan 写）
-  runs/<runId>.json      运行记录
-  runs/<runId>.spec.json daemon 启动规格（含子进程 env，daemon 读完立即删除）
+  runs/<runId>.json      运行记录（PID + 启动身份指纹）
   logs/<runId>.log       日志（UTF-8）
   locks/build-*.lock     跨进程构建锁
   prefs.json             剔除 / 选入偏好
   last-housekeep.json    家务节流标记
 ```
 
-`.devctl/` 已在 `.gitignore` 里——它包含绝对路径与本机信息，`*.spec.json` 里还可能有
-子进程环境变量（token / 密码），所以 daemon 解析后立即删除，失败路径由保留期清理兜底。
-记录与日志按 mtime 保留 14 天；`running` 记录及其日志永远保留。
+`.devctl/` 已在 `.gitignore` 里——它包含绝对路径与本机信息。长驻任务的启动规格
+（含完整子进程环境变量）只通过 stdin 交给 daemon，不再落盘；旧版本留下的
+`*.spec.json` 仍由保留期清理。记录与日志按 mtime 保留 14 天；`running` 记录及其日志永远保留。
 
 ## 目录
 
@@ -361,7 +360,7 @@ dsh-plugin/          DeepSeek Harness 面板插件（独立项目，见下）
 宿主（DSH 面板、MCP、编辑器扩展、脚本）复用核心逻辑时，只用 `src/api.js`：
 
 ```js
-import { API_VERSION, loadConfig, scanDetailed, buildPlan, readStatus, readLog } from 'devctl'
+import { API_VERSION, loadConfig, scanDetailed, buildPlan, readStatus, readLog } from '@ywtuzi/devctl'
 
 const config = loadConfig(root)
 const { projects } = scanDetailed(root, config)
@@ -387,17 +386,23 @@ npm run plugin:bundle          # 生成 dist/dsh-plugin（内含 vendor/ 核心�
 
 ## 路线图
 
-方向、优先级与验收标准见 [ROADMAP.md](ROADMAP.md)。当前基线：`devctl v0.2.0`（API v1）+
-`dsh-devctl-panel v2.0.0`。
+方向、优先级与验收标准见 [ROADMAP.md](ROADMAP.md)。当前基线：`@ywtuzi/devctl 0.3.0`（API v1）+
+`dsh-devctl-panel v2.1.0`。
 
 ## 测试
 
 ```bash
 npm test              # 核心：参数 / 校验 / 探测器 / 扫描 / 运行态 / 锁 / 预演 / git
-npm run plugin:test   # 插件：边界（不许复制核心逻辑）+ 核心定位
+npm run plugin:test   # 插件：边界 + 核心定位 + HTTP 鉴权/同源/Content-Type
+npm run release:check # 版本、CHANGELOG、peerDependencies、发布必需文件
+npm run release:check:tag # 打 tag 前额外要求已清理 Unreleased 段
+npm run release:notes # 输出核心与插件当前版本的合并 release notes
+npm run release:commits # 从上一个 devctl tag 生成 conventional commits 草稿
+npm run release:publish:dry # 按官方 registry 的 scoped public 配置做 npm publish dry-run
 ```
 
-全部在临时目录里跑，不依赖外部服务与网络（`git` 相关用例需要一个可用的 `git`）。
+`npm test` 中包含真实 daemon 的 `startRun → status → logs → stop` 生命周期测试和
+PID 复用防护。全部测试都在临时目录里跑，不依赖外部服务与网络（`git` 用例需要可用的 `git`）。
 
 ## 许可
 

@@ -33,14 +33,42 @@ window.__ModuleLoader__.load({
     const ANSI_RE = /\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g
     const stripAnsi = (s) => (s ? s.replace(ANSI_RE, '') : s)
 
+    let sessionReady = false
+    async function ensureSession() {
+      if (sessionReady) return
+      const res = await fetch(API + '/session', { credentials: 'same-origin' })
+      if (!res.ok) throw new Error(`面板会话初始化失败: ${res.status}`)
+      sessionReady = true
+    }
+
     async function call(path, init) {
-      const res = await fetch(API + path, init)
+      await ensureSession()
+      const res = await fetch(API + path, { ...init, credentials: 'same-origin' })
       const text = await res.text()
       let data
       try {
         data = JSON.parse(text)
       } catch {
         data = { error: text }
+      }
+      if (res.status === 401) {
+        // DSH 热重载 Host 半后旧 token 会失效。读请求可安全重建会话；写请求不自动重试，
+        // 避免 run/build 在服务端已执行但响应丢失时被重复提交。
+        sessionReady = false
+        const method = String((init && init.method) || 'GET').toUpperCase()
+        if (method === 'GET' || method === 'HEAD') {
+          await ensureSession()
+          const retry = await fetch(API + path, { ...init, credentials: 'same-origin' })
+          const retryText = await retry.text()
+          let retryData
+          try {
+            retryData = JSON.parse(retryText)
+          } catch {
+            retryData = { error: retryText }
+          }
+          if (!retry.ok) throw new Error((retryData && retryData.error) || retry.statusText)
+          return retryData
+        }
       }
       if (!res.ok) throw new Error((data && data.error) || res.statusText)
       return data

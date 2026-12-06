@@ -1,6 +1,6 @@
 {
   "name": "dsh-devctl-panel",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "private": true,
   "type": "module",
   "description": "工作区项目运行器面板：一键启动/打包前后端项目（devctl 的 DSH 前端）",
@@ -22,10 +22,10 @@
     "test": "node test/boundary.mjs && node test/resolve.mjs"
   },
   "peerDependencies": {
-    "devctl": "^0.2.0"
+    "@ywtuzi/devctl": "^0.3.0"
   },
   "peerDependenciesMeta": {
-    "devctl": {
+    "@ywtuzi/devctl": {
       "optional": true
     }
   },
@@ -41,7 +41,7 @@
   },
   "comment": {
     "定位": "DeepSeek Harness 的悬浮面板，是 devctl 的 Web 前端。它是**独立项目**：自己一份 package.json / README / 测试，不包含项目识别与执行逻辑。",
-    "依赖方向": "插件 → 核心（devctl）单向依赖，只通过核心的公开接口 src/api.js 使用。运行期按 README「安装」里的顺序定位核心；peerDependencies 里的 devctl 是可选项，只用来声明兼容版本，不会强制安装（DSH 的 profile 用 autoInstallPeers:false）。",
+    "依赖方向": "插件 → 核心（npm 包 @ywtuzi/devctl）单向依赖，只通过核心的公开接口 src/api.js 使用。运行期按 README「安装」里的顺序定位核心；peerDependencies 里的 @ywtuzi/devctl 是可选项，只用来声明兼容版本，不会强制安装（DSH 的 profile 用 autoInstallPeers:false）。",
     "分发": "仓库里的 dsh-plugin/ 不带核心源码副本。要产出可独立分发的插件目录（含 vendor/ 核心副本），在仓库根运行 npm run plugin:bundle，把 dist/dsh-plugin 发布/安装即可。"
   }
 }

@@ -3,6 +3,7 @@
 import { existsSync, readdirSync } from 'node:fs'
 import { join, relative, resolve as resolvePath } from 'node:path'
 import { matchExcludedBy } from './util.js'
+import { loadConfig } from './config.js'
 import { detectFacets, hasBuildFile, hasStrongBuildFile, collectExtraProjects } from './detectors/index.js'
 
 /**
@@ -132,7 +133,7 @@ function applyOverrides(project, override) {
  * 扫描并返回 { projects, excluded }。
  * excluded 是被剔除但确实像个项目的目录，供 UI 提供「选入」。
  */
-export function scanDetailed(root, config) {
+export function scanDetailed(root, config = loadConfig(root)) {
   const prefs = config.prefs || { excluded: [], included: [] }
   const ctx = {
     out: [],
@@ -261,7 +262,7 @@ export function scanDetailed(root, config) {
 }
 
 /** 兼容旧调用：只要项目数组 */
-export function scan(root, config) {
+export function scan(root, config = loadConfig(root)) {
   return scanDetailed(root, config).projects
 }
 

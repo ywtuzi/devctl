@@ -52,7 +52,7 @@
 ## 核心 API（`src/api.js`）
 
 ```js
-import { API_VERSION, loadConfig, scanDetailed, buildPlan, readStatus, readLog } from 'devctl'
+import { API_VERSION, loadConfig, scanDetailed, buildPlan, readStatus, readLog } from '@ywtuzi/devctl'
 ```
 
 - 只有 `src/api.js` 的导出是契约；`src/` 下其它模块可以随意重构。
@@ -90,8 +90,10 @@ import { API_VERSION, loadConfig, scanDetailed, buildPlan, readStatus, readLog }
 CLI 与 DSH 面板内嵌同一份核心，运行态通过文件 + `process.kill(pid, 0)`
 存活探测共享。代价是不能跨进程实时流日志，只能 tail 文件——这点复杂度不值得换。
 
-长驻任务额外起一个 detached 的 `daemon.js`：CLI 写完 spec 立即退出，
-daemon 守着子进程、解码输出、落日志、更新状态。
+长驻任务额外起一个 detached 的 `daemon.js`：CLI 通过 stdin 把启动规格交给 daemon
+后立即退出，daemon 守着子进程、解码输出、落日志、更新状态。spec 含完整环境变量，
+绝不落盘。运行记录同时保存 PID 与进程启动指纹；`stop` 必须两者匹配才允许 kill，
+PID 已被系统复用或无法读取指纹时只标 `stale`，避免误杀无关进程。
 
 ### 5. 编码按任务类型选
 
@@ -212,7 +214,7 @@ export function detect(dir) {
 
 ## 分发
 
-### 核心（devctl）
+### 核心（@ywtuzi/devctl）
 
 作为 npm 包发布（`package.json` 的 `files` 只含 `bin/`、`src/`、文档与配置模板）。
 宿主可以 `import 'devctl'` 拿到 `src/api.js`。
@@ -222,7 +224,7 @@ export function detect(dir) {
 | 场景 | 做法 |
 |---|---|
 | 开发态（同仓） | `dsh plugin --profile <p> add "link:<repo>/dsh-plugin"`；插件按「同仓签出」找到核心 |
-| 独立安装 | 让插件能找到核心：安装 `devctl` npm 包，或在 patch 里写 `corePath` / `cliPath` |
+| 独立安装 | 让插件能找到核心：安装 `@ywtuzi/devctl` npm 包，或在 patch 里写 `corePath` / `cliPath` |
 | 发布到市场 | `npm run plugin:bundle` → `dist/dsh-plugin`（内含 `vendor/` 核心副本），把这个目录发布/安装 |
 
 DSH 的插件安装（`pnpm add`）只会拿到插件目录本身、按 `files` 打包，
@@ -241,8 +243,8 @@ git push <新仓库> plugin-only:main
 #    cordis.patch.yml: config.corePath: '<devctl 仓库根>'
 ```
 
-拆出去之后：核心按 npm 包发版（`devctl@x.y.z`），插件用
-`peerDependencies.devctl: ^x.y.z` 声明兼容范围；两边版本不必同步，
+拆出去之后：核心按 npm 包发版（`@ywtuzi/devctl@x.y.z`），插件用
+`peerDependencies["@ywtuzi/devctl"]: ^x.y.z` 声明兼容范围；两边版本不必同步，
 只要核心的 `API_VERSION` 不变。
 
 ## 运行态目录
@@ -250,14 +252,13 @@ git push <新仓库> plugin-only:main
 ```
 .devctl/
   manifest.json         扫描结果（devctl scan 写）
-  runs/<runId>.json     运行记录
-  runs/<runId>.spec.json  daemon 启动规格（含子进程 env，daemon 读完立即删除）
+  runs/<runId>.json     运行记录（含 PID + 启动身份指纹）
   logs/<runId>.log      日志（UTF-8）
   locks/build-*.lock    跨进程构建锁
   prefs.json            剔除 / 选入偏好
   last-housekeep.json   家务节流标记
 ```
 
-`.devctl/` 已在 `.gitignore` 里——它包含绝对路径、本机信息，`*.spec.json` 里还可能有
-子进程环境变量（token / 密码），所以 daemon 解析后立即删除，失败路径由保留期清理兜底。
-记录与日志按 mtime 保留 14 天（`gcState`），`running` 记录及其日志永远保留。
+`.devctl/` 已在 `.gitignore` 里——它包含绝对路径、本机信息。daemon 启动规格只走 stdin，
+不写 `*.spec.json`；旧版本残留仍由 GC 清理。记录与日志按 mtime 保留 14 天
+（`gcState`），`running` 记录及其日志永远保留。

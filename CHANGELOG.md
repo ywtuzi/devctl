@@ -3,6 +3,53 @@
 本仓有两个独立发版的项目：核心 `devctl` 与 DSH 面板插件 `dsh-devctl-panel`。
 版本号互不同步：插件只承诺核心的 `API_VERSION`（见 `src/api.js`）。
 
+## devctl 0.3.0 — 2026-12-06
+
+### Breaking
+
+- npm 包名改为 `@ywtuzi/devctl`：无作用域的 `devctl` 在官方 npm 已被无关项目占用。
+  命令行仍是 `devctl`，公开 API 导出与 `API_VERSION = 1` 不变，只改 import 路径。
+
+### Security
+
+- 长驻任务 spec 改为通过 stdin 交给 daemon，完整环境变量不再写 `.spec.json`。
+- 运行记录与构建锁增加进程启动指纹；`stop` 只停止 PID 与启动时间都匹配的进程，
+  PID 已复用或无法校验时只标 `stale`。
+
+### Added
+
+- GitHub Actions：Windows/Ubuntu 运行核心测试、插件测试、npm 打包预检与插件 bundle；
+  tag 构建插件发布产物。
+- `test/lifecycle.mjs`：真实 daemon 的 `startRun → status → logs → stop`、
+  env 不落盘与 PID 复用防护。
+- `release:check` / `release:notes`：检查版本元信息并输出两个项目的合并 release notes；
+  `release:check:tag` 会阻止未清理 `Unreleased` 的版本直接打 tag。
+- `release:commits` 从上一个 `devctl-v*` tag 生成 conventional commits 草稿；
+  `release:publish:dry` 固定走官方 registry 的 npm publish 演练。
+- 官方 registry 发布预检、scoped `publishConfig`、`repository` / `homepage` / `bugs` 元数据。
+
+### Fixed
+
+- starting 阶段尚未上报业务 PID 时，stop 会安全收掉 daemon 进程树；
+  daemon 在拉起业务进程前也会尊重已经写入的 stopped/stale 状态。
+- 长驻进程在健康窗口内以退出码 0 结束也不再被误报为“启动成功”。
+- 公开 `scan(root)` / `scanDetailed(root)` 省略 config 时按 root 自动加载，
+  不再因 `config.prefs` 为空而抛错。
+
+## dsh-devctl-panel 2.1.0 — 2026-12-06
+
+### Security
+
+- 插件所有 API（除 `/session`）要求每次 apply 生成的随机 HttpOnly 会话 cookie；
+  与同源、JSON Content-Type 校验共同阻止浏览器跨站写请求。
+- 核心定位优先使用官方作用域包 `@ywtuzi/devctl`，不再误解析 npm 上同名但无关的无作用域包。
+
+### Added
+
+- `dsh-plugin/test/http.mjs`：会话、同源、Content-Type、请求体与 `/projects` `/status`
+  `/preview` `/logs` `/git-*` 的主要正常/异常路径。
+- CI tag 构建插件 bundle 并上传合并 release notes。
+
 ## dsh-devctl-panel 2.0.0 — 2026-12-06
 
 ### Breaking

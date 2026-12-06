@@ -12,6 +12,7 @@
  * 与「终端执行」是同一条路径。
  */
 import { existsSync, readFileSync } from 'node:fs'
+import { randomBytes, timingSafeEqual } from 'node:crypto'
 import { dirname, join, resolve, sep } from 'node:path'
 import { execFile, spawn } from 'node:child_process'
 import { resolveCore, loadCore, cliOfCore, MIN_API_VERSION } from './core.js'
@@ -27,6 +28,7 @@ const BUILD_LOCK_TTL_MS = 60 * 1000
 const MAX_BODY_BYTES = 1024 * 1024
 const GIT_DETAIL_CACHE_MAX = 8
 const GIT_LOG_CACHE_MAX = 200
+const SESSION_COOKIE = 'devctl_session'
 
 /** 插件自身版本（/config 回显，排查「面板跑的是哪份代码」） */
 const PLUGIN_VERSION = (() => {
@@ -91,6 +93,23 @@ function isJsonPost(req, method) {
   return /^application\/json\b/i.test(String(req.headers['content-type'] || ''))
 }
 
+function cookieValue(req, name) {
+  const header = String(req.headers.cookie || '')
+  for (const part of header.split(';')) {
+    const at = part.indexOf('=')
+    if (at < 0) continue
+    if (part.slice(0, at).trim() === name) return decodeURIComponent(part.slice(at + 1).trim())
+  }
+  return null
+}
+
+function sameSecret(actual, expected) {
+  if (typeof actual !== 'string' || typeof expected !== 'string') return false
+  const a = Buffer.from(actual)
+  const b = Buffer.from(expected)
+  return a.length === b.length && timingSafeEqual(a, b)
+}
+
 /* ---------------------------- 工具 ---------------------------- */
 
 function resolveBase(ctx, cfg) {
@@ -152,6 +171,10 @@ function runCli(cli, root, args, timeoutMs = 60000) {
 
 export function apply(ctx, config) {
   const cfg = config || {}
+  // 同源校验能挡住普通跨站请求，但挡不住浏览器把 127.0.0.1 当普通 HTTP 端点。
+  // 每次插件 apply 生成独立随机令牌，通过 HttpOnly + SameSite=Strict cookie 下发；
+  // 跨站页面不能读取这个 cookie，也不会在跨站写请求中携带它。
+  const sessionToken = randomBytes(32).toString('hex')
 
   /* ---------------- 核心解析：每请求重解析（工作目录可能切换） ---------------- */
 
@@ -314,6 +337,16 @@ export function apply(ctx, config) {
     if (!isJsonPost(req, method)) return send(res, 415, { error: 'POST 需要 content-type: application/json' })
 
     const action = url.pathname.slice(API_PREFIX.length).replace(/^\/+/, '')
+    if (action === 'session' && method === 'GET') {
+      res.setHeader(
+        'set-cookie',
+        `${SESSION_COOKIE}=${sessionToken}; Path=${API_PREFIX}; HttpOnly; SameSite=Strict`
+      )
+      return send(res, 200, { ok: true })
+    }
+    if (!sameSecret(cookieValue(req, SESSION_COOKIE), sessionToken)) {
+      return send(res, 401, { error: '面板会话无效，请刷新页面后重试' })
+    }
 
     let targets
     try {
@@ -342,7 +375,7 @@ export function apply(ctx, config) {
     if (!api) {
       return send(res, 503, {
         error:
-          '未找到 devctl 核心。安装 devctl（npm 包 / 与插件同仓签出 / 构建产物里的 vendor）' +
+          '未找到 devctl 核心。安装 @ywtuzi/devctl（npm 包 / 与插件同仓签出 / 构建产物里的 vendor）' +
           '或在插件配置里设置 corePath（见 README「安装」）。',
         root,
         minApiVersion: MIN_API_VERSION,

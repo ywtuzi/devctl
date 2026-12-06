@@ -14,6 +14,8 @@ import {
   gcState,
   runIdFor,
   reconcileRecords,
+  processIdentity,
+  processIdentityMatches,
 } from '../src/runner.js'
 
 const root = mkdtempSync(join(tmpdir(), 'devctl-state-'))
@@ -40,6 +42,7 @@ try {
     projectId: 'proj-b',
     task: 'dev',
     pid: process.pid,
+    pidIdentity: processIdentity(process.pid),
     status: 'running',
     startedAt: new Date().toISOString(),
     logPath: join(logs, alive + '.log'),
@@ -63,7 +66,13 @@ try {
   assert.equal(snap.healed.length, 2)
   assert.ok(snap.recent.every((r) => r.status !== 'starting'))
 
-  // 2) 日志：尾部读取 + 字节偏移增量（半行留到下一次）
+  // 2) PID 身份：当前进程可稳定校验，伪造指纹不能通过
+  const ownIdentity = processIdentity(process.pid, { fresh: true })
+  assert.match(ownIdentity, /^(?:win32|linux|[^:]+):/)
+  assert.equal(processIdentityMatches(process.pid, ownIdentity, { fresh: true }), true)
+  assert.equal(processIdentityMatches(process.pid, 'forged:identity', { fresh: true }), false)
+
+  // 3) 日志：尾部读取 + 字节偏移增量（半行留到下一次）
   const logPath = join(logs, alive + '.log')
   writeFileSync(logPath, '第一行\n第二行\n', 'utf8')
   const first = readLog(root, alive, { lines: 10 })
@@ -91,7 +100,7 @@ try {
   assert.ok(tail.lines.length > 0)
   assert.ok(!tail.lines.some((l) => l.includes('\uFFFD')), '尾部读数不能切坏多字节字符')
 
-  // 3) 构建锁：原子创建 / 占用检测 / 释放后可重取
+  // 4) 构建锁：原子创建 / 占用检测 / 释放后可重取
   const lock1 = acquireBuildLock(root, 'proj-a', 'build')
   assert.equal(lock1.busy, false)
   const lock2 = acquireBuildLock(root, 'proj-a', 'build')
@@ -106,7 +115,7 @@ try {
   const takeover = acquireBuildLock(root, 'proj-dead', 'build', { pid: process.pid })
   assert.equal(takeover.busy, false, '持有者已死 → 允许接管')
 
-  // 4) GC：running 记录的日志必须保留；过期非 running 记录删除
+  // 5) GC：running 记录的日志必须保留；过期非 running 记录删除
   const oldTime = new Date(Date.now() - 30 * 24 * 3600 * 1000)
   const oldRec = runIdFor('old', 'build')
   writeRecord(root, oldRec, { runId: oldRec, projectId: 'old', task: 'build', status: 'success', startedAt: oldTime.toISOString(), logPath: join(logs, oldRec + '.log') })
@@ -125,10 +134,10 @@ try {
   assert.equal(existsSync(runningLog), true, '运行中实例的日志不能被删')
   assert.ok(removed.records >= 1)
 
-  // 5) 非法 runId 不能读记录（路径穿越面）
+  // 6) 非法 runId 不能读记录（路径穿越面）
   assert.equal(readRecord(root, '../../package'), null)
 
-  // 6) reconcileRecords 与 readStatus 用同一套词汇
+  // 7) reconcileRecords 与 readStatus 用同一套词汇
   const changed = reconcileRecords(root)
   assert.ok(Array.isArray(changed))
   assert.equal(readRecord(root, alive).status, 'running')

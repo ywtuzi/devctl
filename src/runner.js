@@ -115,6 +115,72 @@ export function isAlive(pid) {
   }
 }
 
+const processIdentityCache = new Map()
+const PROCESS_IDENTITY_TTL_MS = 10 * 1000
+
+/**
+ * 进程启动指纹：PID 会被操作系统复用，单靠 isAlive 不能证明记录仍属于
+ * 当初拉起的进程。停止前必须同时校验 PID 与启动时间。
+ *
+ * - Windows：Get-Process.StartTime 的 UTC ticks
+ * - Linux：/proc/<pid>/stat 的 starttime 字段
+ * - 其它 POSIX：ps 的 lstart
+ *
+ * 返回 null 表示无法可靠读取。调用方必须按「无法校验」处理，不能降级成直接 kill。
+ */
+export function processIdentity(pid, { fresh = false } = {}) {
+  const n = Number(pid)
+  if (!Number.isSafeInteger(n) || n <= 0) return null
+  const cached = processIdentityCache.get(n)
+  if (!fresh && cached && Date.now() - cached.at < PROCESS_IDENTITY_TTL_MS) return cached.value
+
+  let value = null
+  try {
+    if (process.platform === 'win32') {
+      const script = `$p=Get-Process -Id ${n} -ErrorAction Stop; $p.StartTime.ToUniversalTime().Ticks`
+      const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
+        encoding: 'utf8',
+        windowsHide: true,
+        timeout: 5000,
+      })
+      const ticks = r.status === 0 ? String(r.stdout || '').trim() : ''
+      if (/^\d+$/.test(ticks)) value = `win32:${ticks}`
+    } else if (process.platform === 'linux') {
+      const stat = readFileSync(`/proc/${n}/stat`, 'utf8')
+      const end = stat.lastIndexOf(')')
+      const fields = end >= 0 ? stat.slice(end + 2).trim().split(/\s+/) : []
+      // /proc/<pid>/stat 第 22 字段 starttime；state 是第 3 字段，所以这里是 index 19。
+      if (fields[19]) value = `linux:${fields[19]}`
+    } else {
+      const r = spawnSync('ps', ['-p', String(n), '-o', 'lstart='], {
+        encoding: 'utf8',
+        windowsHide: true,
+        timeout: 5000,
+        env: { ...process.env, LC_ALL: 'C' },
+      })
+      const started = r.status === 0 ? String(r.stdout || '').trim() : ''
+      if (started) value = `${process.platform}:${started}`
+    }
+  } catch {
+    value = null
+  }
+
+  processIdentityCache.set(n, { at: Date.now(), value })
+  return value
+}
+
+/** 记录中的 PID 是否仍属于原进程。缺少任一侧证据时一律返回 false。 */
+export function processIdentityMatches(pid, expected, { fresh = false } = {}) {
+  if (!expected) return false
+  return processIdentity(pid, { fresh }) === expected
+}
+
+/** 运行记录是否仍由当初拉起的进程持有；用于状态自愈与安全停止。 */
+export function recordOwnsProcess(record, { fresh = false } = {}) {
+  if (!record || !record.pid || !isAlive(record.pid)) return false
+  return processIdentityMatches(record.pid, record.pidIdentity, { fresh })
+}
+
 /* ------------------------------ 运行态自愈 ------------------------------ */
 
 /**
@@ -410,40 +476,50 @@ export async function startRun({ root, project, taskName, config, portOverride, 
   // 端口冲突偏移要出现在返回值里，CLI / 面板才能提示用户
   if (portWarning) writeRecord(root, runId, { warnings: [portWarning] })
 
-  // 写 spec 并拉起 daemon
-  const specPath = join(paths.runs, `${runId}.spec.json`)
-  writeFileSync(
-    specPath,
-    JSON.stringify(
-      {
-        runId,
-        root,
-        cmd: spec.cmd,
-        args: spec.args,
-        shell: spec.shell,
-        cwd: spec.cwd,
-        env: spec.env,
-        encoding: spec.encoding,
-        logPath,
-      },
-      null,
-      2
-    ),
-    'utf8'
-  )
+  // spec 含完整子进程环境（可能有 token / 密码）。它只通过 stdin 交给 daemon，
+  // 不再落盘；否则即使 daemon 立即删除，也会留下可被备份、杀软或崩溃恢复捕获的窗口。
+  const daemonSpec = JSON.stringify({
+    runId,
+    root,
+    cmd: spec.cmd,
+    args: spec.args,
+    shell: spec.shell,
+    cwd: spec.cwd,
+    env: spec.env,
+    encoding: spec.encoding,
+    logPath,
+  })
 
-  const child = spawn(process.execPath, [DAEMON, specPath], {
+  const child = spawn(process.execPath, [DAEMON, '--stdin'], {
     detached: true,
-    stdio: 'ignore',
+    stdio: ['pipe', 'ignore', 'pipe'],
     windowsHide: true,
   })
-  child.on('error', () => {
-    /* spawn 失败由下面的超时分支统一收尸；这里只避免未处理事件把进程打崩 */
+  let daemonError = ''
+  child.stderr?.on('data', (chunk) => {
+    daemonError = `${daemonError}${chunk.toString('utf8')}`.slice(-8192)
   })
+  child.on('error', () => {
+    try {
+      writeRecord(root, runId, {
+        status: 'failed',
+        error: '无法拉起守护进程',
+        endedAt: new Date().toISOString(),
+      })
+    } catch {
+      /* 下面的超时分支仍会给出错误 */
+    }
+  })
+  child.stdin?.on('error', () => {
+    /* daemon 早退会关闭管道；记录状态与错误由下面的轮询统一处理 */
+  })
+  child.stdin?.end(daemonSpec)
   child.unref()
-  // 记下 daemon 的 pid：超时后要能把它收掉，否则「报失败但稍后真的起来」，
-  // 重试一次就有两个 dev server 抢同一个端口。
-  writeRecord(root, runId, { daemonPid: child.pid || null })
+  // 同时记录 daemon 身份：starting 阶段子进程还没上报 pid 时，stop 也能安全收掉整棵树。
+  writeRecord(root, runId, {
+    daemonPid: child.pid || null,
+    daemonPidIdentity: processIdentity(child.pid),
+  })
 
   // 等 daemon 把 pid 写进来；失败要明确报错，不能假装启动成功
   const deadline = Date.now() + 8000
@@ -455,20 +531,19 @@ export async function startRun({ root, project, taskName, config, portOverride, 
   }
   if (!rec || rec.status === 'starting') {
     killTree(child.pid)
-    try {
-      unlinkSync(specPath)
-    } catch {
-      /* 已被 daemon 读走 */
-    }
+    const detail = daemonError.trim()
     writeRecord(root, runId, {
       status: 'failed',
-      error: '守护进程未在 8 秒内上报 pid',
+      error: `守护进程未在 8 秒内上报 pid${detail ? `：${detail.slice(0, 1000)}` : ''}`,
       endedAt: new Date().toISOString(),
     })
     throw new Error(`启动超时：守护进程未上报 pid（日志 ${logPath}，可加 DEVCTL_DEBUG=1 看堆栈）`)
   }
   if (rec.status === 'failed') {
     throw new Error(`启动失败：${rec.error || '子进程没能拉起'}（日志 ${logPath}）`)
+  }
+  if (rec.status === 'stopped' || rec.status === 'exited' || rec.status === 'stale') {
+    throw new Error(`启动未完成，实例状态已是 ${rec.status}（日志 ${logPath}）`)
   }
 
   // 子进程可能"起来了又立刻挂"（缺依赖、脚本自身报错）：daemon 先写 running 再写
@@ -579,7 +654,10 @@ export function buildTask({ root, project, taskName, config, json, onData, timeo
       return resolve({ runId, exitCode: -1, status: 'failed', error: message, durationMs: 0, tail, logPath })
     }
 
-    writeRecord(root, runId, { pid: child.pid })
+    writeRecord(root, runId, {
+      pid: child.pid,
+      pidIdentity: processIdentity(child.pid),
+    })
 
     const handle = (chunk, isErr) => {
       const text = decode(chunk)
@@ -707,6 +785,29 @@ export function extractErrors(lines, encoding, stderrText = '', exitCode = 0) {
 
 /* ------------------------------ 停止 / 日志 ------------------------------ */
 
+async function killAndWait(pid, waitMs) {
+  if (!pid) return true
+  try {
+    if (process.platform === 'win32') {
+      await new Promise((resolvePromise) => {
+        const child = spawn('taskkill', ['/PID', String(pid), '/T', '/F'], {
+          windowsHide: true,
+          stdio: 'ignore',
+        })
+        child.on('error', resolvePromise)
+        child.on('close', resolvePromise)
+      })
+    } else {
+      process.kill(pid, 'SIGTERM')
+    }
+  } catch {
+    /* 已退出时继续等待确认 */
+  }
+  const deadline = Date.now() + waitMs
+  while (Date.now() < deadline && isAlive(pid)) await sleep(120)
+  return !isAlive(pid)
+}
+
 /**
  * 停止实例。**等到进程真的退出再返回**——原来 spawn 完 taskkill 就 unref + 立刻写
  * stopped，daemon 的 close 事件随后又把记录改成 failed，状态来回翻转；面板看到
@@ -725,13 +826,42 @@ export async function stopRun(root, { runId, projectId, waitMs = 5000 }) {
   const results = []
   for (const r of candidates) {
     if (!r.pid) {
-      writeRecord(root, r.runId, { status: 'stopped', endedAt: new Date().toISOString() })
-      results.push({ runId: r.runId, pid: null, stopped: false, reason: '没有 pid（daemon 尚未上报）' })
+      // daemon 已拉起但业务子进程尚未上报时，停止对象是 daemon 进程树。
+      // 只有身份匹配才允许 kill；无法确认时标记 stopped 让 daemon 在 spawn 前自行退出。
+      let daemonStopped = false
+      if (r.daemonPid && processIdentityMatches(r.daemonPid, r.daemonPidIdentity, { fresh: true })) {
+        await killAndWait(r.daemonPid, waitMs)
+        daemonStopped = true
+      }
+      writeRecord(root, r.runId, {
+        status: 'stopped',
+        endedAt: new Date().toISOString(),
+        ...(daemonStopped ? {} : { stopWarning: '业务子进程尚未上报；已要求 daemon 在拉起前退出' }),
+      })
+      results.push({
+        runId: r.runId,
+        pid: null,
+        daemonPid: r.daemonPid || null,
+        stopped: daemonStopped,
+        reason: daemonStopped ? '已停止尚未上报业务 pid 的 daemon' : '没有业务 pid（daemon 尚未上报）',
+      })
       continue
     }
     if (!isAlive(r.pid)) {
       writeRecord(root, r.runId, { status: 'stale', endedAt: new Date().toISOString() })
       results.push({ runId: r.runId, pid: r.pid, stopped: false, reason: '进程已不在' })
+      continue
+    }
+    if (!processIdentityMatches(r.pid, r.pidIdentity, { fresh: true })) {
+      const reason = r.pidIdentity
+        ? `PID ${r.pid} 已被复用，记录不再属于原进程；拒绝停止`
+        : `PID ${r.pid} 缺少进程身份信息，无法确认归属；拒绝停止`
+      writeRecord(root, r.runId, {
+        status: 'stale',
+        endedAt: new Date().toISOString(),
+        error: reason,
+      })
+      results.push({ runId: r.runId, pid: r.pid, stopped: false, reason })
       continue
     }
 
@@ -791,7 +921,13 @@ export function acquireBuildLock(root, id, task, { ttlMs = 30 * 60 * 1000, pid =
   const dir = join(statePaths(root).base, 'locks')
   mkdirSync(dir, { recursive: true })
   const p = join(dir, lockName(id, task))
-  const body = JSON.stringify({ pid, id, task: task || null, at: Date.now() })
+  const body = JSON.stringify({
+    pid,
+    pidIdentity: pid ? processIdentity(pid) : null,
+    id,
+    task: task || null,
+    at: Date.now(),
+  })
 
   // 原子创建：existsSync → write 是 TOCTOU，两个进程会同时判定「可以拿锁」，
   // 然后都写一份，跨进程去重就失效了。flag:'wx' 只有一个能成功。
@@ -818,7 +954,11 @@ export function acquireBuildLock(root, id, task, { ttlMs = 30 * 60 * 1000, pid =
   // 进程还活着的锁**绝不因为 TTL 被抢**：一个跑 40 分钟的 Maven 构建会被
   // 30 分钟 TTL 当成过期锁覆盖，两个构建并发写同一个 target/。
   // 只有 pid:0（宿主 detached，占用状态看运行记录）才按 mtime 判过期。
-  const alive = info && info.pid ? isAlive(info.pid) : Boolean(info) && fresh
+  const alive = info && info.pid
+    ? info.pidIdentity
+      ? processIdentityMatches(info.pid, info.pidIdentity, { fresh: true })
+      : isAlive(info.pid) && fresh
+    : Boolean(info) && fresh
   if (info && alive) return { busy: true, path: p, holder: info }
 
   try {
@@ -857,7 +997,18 @@ export function adoptBuildLock(root, id, task) {
   const dir = join(statePaths(root).base, 'locks')
   mkdirSync(dir, { recursive: true })
   const p = join(dir, lockName(id, task))
-  writeFileSync(p, JSON.stringify({ pid: process.pid, id, task: task || null, at: Date.now(), adopted: true }), 'utf8')
+  writeFileSync(
+    p,
+    JSON.stringify({
+      pid: process.pid,
+      pidIdentity: processIdentity(process.pid),
+      id,
+      task: task || null,
+      at: Date.now(),
+      adopted: true,
+    }),
+    'utf8'
+  )
   return { busy: false, path: p }
 }
 
@@ -874,7 +1025,10 @@ export function sweepBuildLocks(root, isRunning) {
     const p = join(dir, f)
     try {
       const info = JSON.parse(readFileSync(p, 'utf8'))
-      if (info.pid && !isAlive(info.pid)) {
+      if (
+        info.pid &&
+        (!isAlive(info.pid) || (info.pidIdentity && !processIdentityMatches(info.pid, info.pidIdentity, { fresh: true })))
+      ) {
         unlinkSync(p)
         continue
       }

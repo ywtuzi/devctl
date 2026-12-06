@@ -2,12 +2,12 @@
     - id: devctl-panel
       name: 'dsh-devctl-panel'
       # 不写 config：默认以 DSH 当前工作目录作为工作区根，
-      # 核心（devctl）按以下顺序查找：
+      # 核心（npm 包 @ywtuzi/devctl）按以下顺序查找：
       #   1. 本插件配置的 corePath
       #   2. 本插件配置的 cliPath（由它反推核心目录）
-      #   3. 同仓签出：<repo>/dsh-plugin/..（package.json name=devctl）
-      #   4. 已安装的 npm 依赖 devctl
-      #   5. <工作区根>/devctl 或 <工作区根>/node_modules/devctl
+      #   3. 同仓签出：<repo>/dsh-plugin/..（兼容旧签出的 package.json name=devctl）
+      #   4. 已安装的 npm 依赖 @ywtuzi/devctl
+      #   5. <工作区根>/devctl 或 <工作区根>/node_modules/@ywtuzi/devctl
       #   6. 本插件目录下的 vendor/（npm run plugin:bundle 生成的发布产物）
       #
       # 需要固定路径时再取消注释：

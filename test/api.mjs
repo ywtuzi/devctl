@@ -17,6 +17,7 @@ for (const name of [
   'scanDetailed', 'summarize', 'toWireProject', 'selectTask',
   'buildPlan',
   'readStatus', 'readLog', 'readRecord', 'listRecords', 'isAlive',
+  'processIdentity', 'processIdentityMatches', 'recordOwnsProcess',
   'acquireBuildLock', 'releaseBuildLock', 'sweepBuildLocks',
   'isPortFree', 'findFreePort',
   'readBranchFast', 'gitStatusDetail', 'gitBranches', 'gitNumstat', 'gitLog',
@@ -61,6 +62,20 @@ assert.deepEqual(wire.tasks[0], {
   name: 'dev', kind: 'run', section: null, label: '开发',
   platform: null, action: null, detail: null, note: null,
 })
+
+// 7) 公开 scan() 允许省略 config：内部按 root 加载；显式 config 仍优先
+{
+  const scanRoot = mkdtempSync(join(tmpdir(), 'devctl-scan-api-'))
+  try {
+    mkdirSync(join(scanRoot, 'app'), { recursive: true })
+    writeFileSync(join(scanRoot, 'app', 'package.json'), JSON.stringify({ name: 'app' }), 'utf8')
+    const projects = api.scan(scanRoot)
+    assert.equal(projects.length, 1)
+    assert.equal(projects[0].id, 'app')
+  } finally {
+    rmSync(scanRoot, { recursive: true, force: true })
+  }
+}
 // 老探测器的项目没有 warnings 字段也不能炸
 assert.deepEqual(api.toWireProject({ id: 'x', tasks: {} }).warnings, [])
 
@@ -104,7 +119,7 @@ try {
   rmSync(root, { recursive: true, force: true })
 }
 
-// 7) 配置文件模板：面板 ⚙ 与 devctl config --init 共用
+// 8) 配置文件模板：面板 ⚙ 与 devctl config --init 共用
 {
   const csRoot = mkdtempSync(join(tmpdir(), 'devctl-config-'))
   try {
