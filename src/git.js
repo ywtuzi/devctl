@@ -8,7 +8,7 @@
 //   Tier 1  gitStatusDetail  单仓一次 spawn（~1s），点击项目 git 面板时才调，带缓存
 //   Tier 2  gitFetch/Pull/Switch 显式操作，面板走 CLI 执行（与终端同路径）
 import { existsSync, readFileSync } from 'node:fs'
-import { join, dirname } from 'node:path'
+import { join, dirname, isAbsolute } from 'node:path'
 import { execFile } from 'node:child_process'
 
 const GIT_TIMEOUT_MS = 30000
@@ -49,7 +49,7 @@ function resolveGitDir(dotPath) {
     const st = readFileSync(dotPath, 'utf8').trim()
     if (st.startsWith('gitdir:')) {
       const p = st.slice(7).trim()
-      return p ? (p.match(/^[A-Za-z]:[\\/]/) ? p : join(dirname(dotPath), p)) : null
+      return p ? (isAbsolute(p) ? p : join(dirname(dotPath), p)) : null
     }
   } catch {
     /* 目录而非文件 */

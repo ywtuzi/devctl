@@ -36,6 +36,8 @@
 - 长驻进程在健康窗口内以退出码 0 结束也不再被误报为“启动成功”。
 - 公开 `scan(root)` / `scanDetailed(root)` 省略 config 时按 root 自动加载，
   不再因 `config.prefs` 为空而抛错。
+- Linux/macOS worktree 的 `.git` 文件改为按 `path.isAbsolute()` 判断绝对路径；
+  修复 POSIX 绝对 gitdir 被错误拼成相对路径、分支速览返回 null。
 
 ## dsh-devctl-panel 2.1.0 — 2026-12-06
 
