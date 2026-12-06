@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
 import { detectFacets, hasBuildFile, collectExtraProjects, register, list } from '../src/detectors/index.js'
 import { loadConfig } from '../src/config.js'
+import { defaultMavenEncoding } from '../src/platform.js'
 
 const root = mkdtempSync(join(tmpdir(), 'devctl-det-'))
 const write = (rel, content = '') => {
@@ -122,6 +123,7 @@ ${dist}
   assert.ok(snap, 'pom.xml 应被识别为 maven 项目')
   for (const name of ['run', 'debug', 'build', 'install', 'test', 'clean', 'deps', 'deploy']) {
     assert.ok(snap.tasks[name], `Maven 项目应有 ${name} 任务`)
+  assert.equal(snap.tasks.run.encoding, defaultMavenEncoding())
   }
   assert.equal(snap.version, '2.3.4-SNAPSHOT', 'version 不能取到 <parent> 的版本')
   assert.equal(snap.tasks.deploy.section, 'release', 'deploy 应归到发布分组')

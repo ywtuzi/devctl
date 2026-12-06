@@ -17,7 +17,7 @@ export const CONFIG_TEMPLATE = {
     '工作区配置文件：只写差异，能自动推断的不用写。',
     'exclude：目录排除（裸名匹配任一路径段；含 / 的具体路径才提供「选入」入口）。',
     'overrides：按项目 ID（相对路径）覆盖端口 / Node 版本 / 额外任务等。',
-    'toolchain：留空表示自动推断（javaHome 留空读环境变量 JAVA_HOME）。',
+    'toolchain：留空表示自动推断（javaHome 留空读环境变量 JAVA_HOME；mavenEncoding 留空按平台）。',
   ],
   exclude: [...DEFAULT_CONFIG.exclude],
   extraRoots: [],
@@ -27,6 +27,7 @@ export const CONFIG_TEMPLATE = {
     mavenHome: '',
     nvmRoot: '',
     defaultNode: '',
+    mavenEncoding: '',
   },
   overrides: {},
 }

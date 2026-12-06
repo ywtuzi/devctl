@@ -10,6 +10,8 @@ const FILES = [
   'args.mjs',
   'errors.mjs',
   'validate.mjs',
+  'config-schema.mjs',
+  'platform.mjs',
   'detectors.mjs',
   'scan.mjs',
   'runid.mjs',

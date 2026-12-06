@@ -80,9 +80,10 @@ import { API_VERSION, loadConfig, scanDetailed, buildPlan, readStatus, readLog }
 
 ### 3. 工具链走绝对路径，不走 PATH
 
-- Node：直接拼 `<nvmRoot>\vX.Y.Z\node.exe`，把版本目录前置到子进程 PATH。
+- Node：Windows 解析 `<nvmRoot>\vX.Y.Z\node.exe`；POSIX 解析
+  `<nvmRoot>/versions/node/vX.Y.Z/bin/node`，把对应 bin 目录前置到子进程 PATH。
   **不调 `nvm use`**——它是全局切软链，并发项目会互相覆盖。
-- Java：用 `JAVA_HOME\bin\java.exe`，因为 PATH 上的 `java` 可能是个 JRE。
+- Java：用 `JAVA_HOME/bin/java`（Windows 为 `java.exe`），因为 PATH 上的 `java` 可能是个 JRE。
 - 配置了错误的 `mavenHome` / `JAVA_HOME` 不会静默降级：预演结果里会带 warning。
 
 ### 4. Runner 是库，不是守护进程
@@ -97,7 +98,8 @@ PID 已被系统复用或无法读取指纹时只标 `stale`，避免误杀无�
 
 ### 5. 编码按任务类型选
 
-Maven → GBK，Node 工具 → UTF-8。用流式 `TextDecoder` 避免多字节字符被 chunk 边界切断。
+Maven 默认 Windows GBK、POSIX UTF-8，可由 `toolchain.mavenEncoding` 覆盖；Node 工具 UTF-8。
+用流式 `TextDecoder` 避免多字节字符被 chunk 边界切断。
 落盘统一 UTF-8；日志 tail 只在完整行边界解码，不会切出半个汉字。
 
 ### 6. 交互状态与手写配置分离
@@ -161,6 +163,8 @@ Maven → GBK，Node 工具 → UTF-8。用流式 `TextDecoder` 避免多字节�
 |---|---|
 | `src/api.js` | **公开编程接口**（唯一契约入口） |
 | `src/config.js` | 配置加载、工作区根定位、prefs 读写 |
+| `src/config-schema.js` | 手写配置的类型、范围、字段路径和未知键校验 |
+| `src/platform.js` | 可执行名、PATH、where/which、nvm 布局、编码与展示引号 |
 | `src/util.js` | 排除规则匹配、CJK 宽度对齐、版本比较、BOM 处理 |
 | `src/args.js` | CLI 参数解析 |
 | `src/validate.js` | 入参校验（runId / 项目 ID / 分支 / 仓库内路径 / commit 信息） |

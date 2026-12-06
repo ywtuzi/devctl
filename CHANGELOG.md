@@ -3,6 +3,21 @@
 本仓有两个独立发版的项目：核心 `devctl` 与 DSH 面板插件 `dsh-devctl-panel`。
 版本号互不同步：插件只承诺核心的 `API_VERSION`（见 `src/api.js`）。
 
+## Unreleased
+
+### Added
+
+- `src/platform.js`：统一可执行名、PATH 分隔符、`where/which`、Windows/POSIX nvm 布局、
+  Maven 默认编码和供展示使用的 shell 引号。
+- `src/config-schema.js`：配置类型、数值范围、字段路径校验；未知键给出 warning。
+- `toolchain.mavenEncoding` 配置，支持 `utf8 / gbk / gb2312 / gb18030`。
+
+### Fixed
+
+- Linux/macOS 子进程 PATH 不再错误使用 Windows 的 `;`。
+- POSIX nvm 的 `vX/bin/node` 与 `lib/node_modules/npm` 布局现在可被识别。
+- POSIX Maven 输出默认按 UTF-8 解码，不再统一定为 GBK。
+
 ## devctl 0.3.0 — 2026-12-06
 
 ### Breaking

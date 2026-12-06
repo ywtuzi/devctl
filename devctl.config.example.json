@@ -23,7 +23,8 @@
     "javaHome": "",
     "mavenHome": "",
     "nvmRoot": "",
-    "defaultNode": ""
+    "defaultNode": "",
+    "mavenEncoding": ""
   },
 
   "defaults": {

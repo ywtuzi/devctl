@@ -83,7 +83,7 @@ export async function buildPlan(opts) {
     module: chosenModule,
     profile: chosenProfile,
   })
-  const warnings = [...(project.warnings || []), ...(spec.warnings || [])]
+  const warnings = [...(config.warnings || []), ...(project.warnings || []), ...(spec.warnings || [])]
   if (chosen.warning) warnings.push(chosen.warning)
 
   // 范围与环境都写进提示：多模块仓最容易误解成「只发这一个」

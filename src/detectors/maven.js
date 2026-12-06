@@ -1,6 +1,7 @@
 // Maven 探测器：spring-boot-maven-plugin 决定可运行模块
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { defaultMavenEncoding } from '../platform.js'
 
 export const id = 'maven'
 
@@ -45,6 +46,7 @@ export function detect(dir, ctx) {
   const pom = join(dir, 'pom.xml')
   if (!existsSync(pom)) return null
   const xml = readFileSync(pom, 'utf8')
+  const encoding = ctx?.config?.toolchain?.mavenEncoding || defaultMavenEncoding()
 
   const packaging = re(xml, /<packaging>\s*([^<]+?)\s*<\/packaging>/) || 'jar'
   const javaVersion =
@@ -137,7 +139,7 @@ export function detect(dir, ctx) {
       detail,
       note: runNote,
       args: [...runArgs],
-      encoding: 'gbk',
+      encoding,
     }
     // 调试：与 run 同一条启动命令，额外把 JDWP 参数交给 fork 出来的 JVM。
     // 具体端口在执行时才确定（见 runner.buildExecSpec），这里只打标记。
@@ -149,7 +151,7 @@ export function detect(dir, ctx) {
       detail,
       note: runNote,
       args: [...runArgs],
-      encoding: 'gbk',
+      encoding,
     }
   }
 
@@ -166,7 +168,7 @@ export function detect(dir, ctx) {
       type: 'mvn',
       section,
       args,
-      encoding: 'gbk',
+      encoding,
     }
   }
 

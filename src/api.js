@@ -38,6 +38,7 @@ export {
   togglePrefs,
 } from './config.js'
 export { CONFIG_TEMPLATE, ensureConfigFile } from './configfile.js'
+export { validateConfig, ConfigValidationError } from './config-schema.js'
 
 /* ------------------------------ 扫描与项目 ------------------------------ */
 export { scan, scanDetailed, summarize, toWireProject } from './scan.js'
@@ -81,6 +82,20 @@ export {
 /* ------------------------------ 端口 / 工具链 ------------------------------ */
 export { isPortFree, findFreePort, scanPorts } from './ports.js'
 export { listNodeVersions, resolveNode, resolveJava, resolveMaven, buildEnv } from './toolchain.js'
+export {
+  platformInfo,
+  executableName,
+  mavenExecutableName,
+  nodeExecutablePath,
+  nodeBinDir,
+  npmCliPath,
+  nodeVersionRoots,
+  pathSeparator,
+  pathKey,
+  normalizeEncoding,
+  defaultMavenEncoding,
+  quoteShellArg,
+} from './platform.js'
 
 /* ------------------------------ git ------------------------------ */
 export {

@@ -38,9 +38,9 @@ devctl 把这些差异收敛成一次扫描的结果：**不需要配置就能�
 ## 特性
 
 - **零配置起步**：识别 `pom.xml` / `package.json`，自动推导可运行模块与任务
-- **工具链按项目绑定**：直接拼 nvm 里对应版本的 `node.exe` 绝对路径，不调 `nvm use`；Maven 项目覆写 `JAVA_HOME`
+- **工具链按项目绑定**：直接解析 nvm 对应版本的 `node` 绝对路径，不调 `nvm use`；Windows vX/node 与 POSIX vX/bin/node 都支持
 - **长驻任务 daemon 化**：`run` 立即返回 `runId` + `pid` + `url`，进程不随终端关闭而死
-- **编码按任务选**：Maven 输出按 GBK 解码、Node 工具按 UTF-8，日志统一落 UTF-8，tail 只在完整行边界解码
+- **编码按任务选**：Maven 默认 Windows GBK / POSIX UTF-8，可用 `mavenEncoding` 覆盖；日志统一落 UTF-8
 - **端口冲突自动偏移**：vue-cli（`PORT`）与 vite（`--port`）都能偏移，预演与执行共用同一套选择
 - **剔除 / 选入**：交互状态单独存放，不改你手写的配置；基础设施目录（`node_modules` 等）不会提供选入
 - **后端 debug**：给 `spring-boot:run` 注入 JDWP（默认 5005，只监听 localhost），IDE 直接 attach
@@ -55,9 +55,9 @@ devctl 把这些差异收敛成一次扫描的结果：**不需要配置就能�
 - Node **≥ 18**（用 nvm 管理更省事；本工具自身零第三方依赖，不需要 `npm install`）
 - Maven 项目需要可用的 `mvn`，Node 项目需要已安装依赖
 
-> 平台：工具链解析（`node.exe` / `java.exe` / `where` / `mvn.cmd` / PATH 分隔符）目前按
-> **Windows** 实现，在 Linux / macOS 上会降级为 PATH 上的 `node` / `mvn`，日志编码也按 GBK
-> 处理，可能乱码。建议先跑 `devctl doctor` 确认工具链。
+> 平台：可执行后缀、PATH 分隔符、`where/which`、nvm 布局与默认 Maven 编码已集中到
+> `src/platform.js`，Windows / Linux / macOS 共用一套解析。建议先跑 `devctl doctor --json`
+> 确认实际命中的 Node / Java / Maven 与编码。
 
 ## 快速开始
 
@@ -161,7 +161,8 @@ devctl logs web-a_dev_20260101090000 -f   # 跟日志
     "javaHome": "",          // 留空 → 读环境变量 JAVA_HOME
     "mavenHome": "",         // 留空 → 用 PATH 上的 mvn
     "nvmRoot": "",           // 留空 → 用 PATH 上的 node
-    "defaultNode": ""        // 老 webpack4 前端绑定的版本，如 "18.20.3"
+    "defaultNode": "",       // 老 webpack4 前端绑定的版本，如 "18.20.3"
+    "mavenEncoding": ""      // 留空 → Windows GBK / Linux/macOS UTF-8
   },
   "overrides": {
     "my-web-app": { "basePort": 8080, "node": "16.20.2" },

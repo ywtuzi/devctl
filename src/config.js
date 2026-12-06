@@ -2,6 +2,8 @@
 import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { stripBom } from './util.js'
+import { validateConfig } from './config-schema.js'
+import { normalizeEncoding } from './platform.js'
 
 export const CONFIG_FILENAME = 'devctl.config.json'
 export const STATE_DIRNAME = '.devctl'
@@ -29,6 +31,8 @@ export const DEFAULT_CONFIG = {
     nvmRoot: '',
     // 老 webpack4 / VuePress 前端绑定的 Node 版本；为空则不绑定
     defaultNode: '',
+    // Maven 输出编码；留空时 Windows=GBK，其它平台=UTF-8
+    mavenEncoding: '',
   },
   defaults: {
     // Node 项目：dev / build 的候选脚本名，按顺序取第一个存在的
@@ -77,18 +81,26 @@ export function loadConfig(root) {
       throw new Error(`配置文件解析失败 ${file}: ${e.message}`)
     }
   }
+  const { warnings } = validateConfig(raw, { file })
   // 空字符串等同于「没写」，表示走自动推断（例如 javaHome 留空则读环境变量）
   const nonEmpty = (obj) =>
     Object.fromEntries(Object.entries(obj || {}).filter(([, v]) => v !== '' && v != null))
   return {
     ...DEFAULT_CONFIG,
     ...raw,
-    toolchain: { ...DEFAULT_CONFIG.toolchain, ...nonEmpty(raw.toolchain) },
+    toolchain: {
+      ...DEFAULT_CONFIG.toolchain,
+      ...nonEmpty(raw.toolchain),
+      ...(raw.toolchain?.mavenEncoding
+        ? { mavenEncoding: normalizeEncoding(raw.toolchain.mavenEncoding) || '' }
+        : {}),
+    },
     defaults: { ...DEFAULT_CONFIG.defaults, ...nonEmpty(raw.defaults) },
     limits: { ...DEFAULT_CONFIG.limits, ...nonEmpty(raw.limits) },
     exclude: Array.isArray(raw.exclude) ? raw.exclude : DEFAULT_CONFIG.exclude,
     extraRoots: Array.isArray(raw.extraRoots) ? raw.extraRoots : [],
     overrides: raw.overrides || {},
+    warnings,
     // 交互式剔除/选入状态（与手写配置分离，见 prefsPath）
     prefs: loadPrefs(root),
   }

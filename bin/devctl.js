@@ -13,6 +13,7 @@ import { sleep, padEnd } from '../src/util.js'
 import { parseArgs } from '../src/args.js'
 import { selectTask } from '../src/tasks.js'
 import { isSafeRunId } from '../src/validate.js'
+import { platformInfo } from '../src/platform.js'
 
 const VERSION = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version
 
@@ -60,6 +61,7 @@ async function cmdList(opts, ctx) {
         {
           root: ctx.root,
           summary: summarize(projects),
+          warnings: ctx.config.warnings || [],
           // 与面板 /projects 共用同一个序列化函数（契约只在这里维护）
           projects: filtered.map(toWireProject),
           excluded,
@@ -95,6 +97,7 @@ async function cmdList(opts, ctx) {
     )}\n`
   )
   console.log(renderTable(['项目', '类型', '运行任务', '构建任务', '端口', 'Node', '提示'], rows))
+  if (ctx.config.warnings?.length) printWarnings(ctx.config.warnings)
 
   if (excluded.length) {
     console.log(`\n${c.bold('已剔除')} ${c.dim(`(${excluded.length})`)}`)
@@ -673,6 +676,7 @@ async function cmdConfig(opts, ctx) {
 
 function cmdDoctor(opts, ctx) {
   const cfg = ctx.config
+  const platform = platformInfo()
   const versions = listNodeVersions(cfg.toolchain.nvmRoot)
   const java = resolveJava(cfg.toolchain.javaHome)
   const maven = resolveMaven(cfg.toolchain.mavenHome)
@@ -680,6 +684,11 @@ function cmdDoctor(opts, ctx) {
 
   const lines = []
   lines.push(`${c.bold('工具链')}`)
+  lines.push(
+    `  平台      ${platform.platform} · PATH ${platform.pathSeparator || ':'} · Maven 编码 ${
+      cfg.toolchain.mavenEncoding || platform.mavenEncoding
+    }`
+  )
   lines.push(`  nvmRoot   ${cfg.toolchain.nvmRoot || c.red('未配置')}`)
   for (const v of versions) {
     lines.push(
@@ -716,6 +725,8 @@ function cmdDoctor(opts, ctx) {
         {
           nvmRoot: cfg.toolchain.nvmRoot,
           nodeVersions: versions,
+          platform,
+          configWarnings: cfg.warnings || [],
           java,
           maven,
           defaultNode: cfg.toolchain.defaultNode,
