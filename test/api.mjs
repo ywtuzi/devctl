@@ -20,11 +20,14 @@ for (const name of [
   'processIdentity', 'processIdentityMatches', 'recordOwnsProcess',
   'acquireBuildLock', 'releaseBuildLock', 'sweepBuildLocks',
   'isPortFree', 'findFreePort',
+  'diagnosePort', 'portOwners', 'parseNetstatOwners', 'parseLsofOwners', 'parseSsOwners',
   'readBranchFast', 'gitStatusDetail', 'gitBranches', 'gitNumstat', 'gitLog',
   'gitSnapshot', 'gitDiffFile', 'gitDiffUntracked', 'gitCommandPreview', 'GIT_OP_SPECS',
   'isSafeRunId', 'isSafeProjectId', 'isSafeBranch', 'normalizeRepoPath',
   'validateConfig', 'platformInfo', 'executableName', 'defaultMavenEncoding',
   'nodeExecutablePath', 'nodeBinDir', 'npmCliPath', 'nodeVersionRoots',
+  'writeManifest', 'readManifest', 'compareManifest', 'repairState',
+  'runDaemon', 'parseSpecText',
   'registerDetector', 'housekeep', 'gcState',
 ]) {
   assert.equal(typeof api[name] !== 'undefined', true, `缺少导出: ${name}`)

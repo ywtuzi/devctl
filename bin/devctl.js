@@ -1,12 +1,12 @@
 #!/usr/bin/env node
 // devctl —— 多仓工作区项目运行器
-import { mkdirSync, writeFileSync, readFileSync, existsSync } from 'node:fs'
+import { readFileSync, existsSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { findRoot, loadConfig, statePaths, loadPrefs, savePrefs, togglePrefs, CONFIG_FILENAME } from '../src/config.js'
 import { ensureConfigFile } from '../src/configfile.js'
 import { scan, scanDetailed, summarize, toWireProject } from '../src/scan.js'
-import { startRun, buildTask, stopRun, readLog, readStatus, isAlive, readRecord, acquireBuildLock, adoptBuildLock, releaseBuildLock, housekeep } from '../src/runner.js'
-import { isPortFree } from '../src/ports.js'
+import { startRun, buildTask, stopRun, readLog, readStatus, isAlive, readRecord, acquireBuildLock, adoptBuildLock, releaseBuildLock, housekeep, repairState } from '../src/runner.js'
+import { diagnosePort } from '../src/ports.js'
 import { listNodeVersions, resolveJava, resolveMaven } from '../src/toolchain.js'
 import { c, renderTable, statusIcon, fmtDuration, printWarnings } from '../src/ui.js'
 import { sleep, padEnd } from '../src/util.js'
@@ -14,6 +14,7 @@ import { parseArgs } from '../src/args.js'
 import { selectTask } from '../src/tasks.js'
 import { isSafeRunId } from '../src/validate.js'
 import { platformInfo } from '../src/platform.js'
+import { writeManifest, readManifest, compareManifest } from '../src/manifest.js'
 
 const VERSION = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version
 
@@ -112,42 +113,14 @@ async function cmdList(opts, ctx) {
 
 async function cmdScan(opts, ctx) {
   const { projects, excluded } = scanDetailed(ctx.root, ctx.config)
-  const paths = statePaths(ctx.root)
-  mkdirSync(paths.base, { recursive: true })
-  writeFileSync(
-    paths.manifest,
-    JSON.stringify(
-      {
-        version: 1,
-        generatedAt: new Date().toISOString(),
-        scannedRoot: ctx.root,
-        summary: summarize(projects),
-        projects: projects.map((p) => ({
-          id: p.id,
-          displayName: p.displayName,
-          absPath: p.absPath,
-          kind: p.kind,
-          type: p.type,
-          runnable: p.runnable,
-          node: p.node,
-          basePort: p.basePort,
-          tasks: Object.keys(p.tasks),
-          warnings: p.warnings,
-        })),
-        excluded,
-      },
-      null,
-      2
-    ),
-    'utf8'
-  )
+  const written = writeManifest(ctx.root, projects, excluded)
   const s = summarize(projects)
   if (opts.json) {
-    console.log(JSON.stringify({ manifest: paths.manifest, summary: s, total: projects.length }, null, 2))
+    console.log(JSON.stringify({ manifest: written.path, summary: s, total: projects.length }, null, 2))
     return
   }
   console.log(`${c.green('✓')} 扫描完成：${s.total} 个项目（${s.runnable} 可运行），${excluded.length} 个已剔除`)
-  console.log(`  manifest → ${c.dim(paths.manifest)}`)
+  console.log(`  manifest → ${c.dim(written.path)}`)
 }
 
 /** 剔除 / 选入：写入 .devctl/prefs.json，不改动 devctl.config.json */
@@ -439,17 +412,20 @@ async function cmdLogs(opts, ctx) {
 }
 
 async function cmdStop(opts, ctx) {
-  const target = opts._[1]
-  if (!target) fail('用法: devctl stop <runId|项目ID>')
-  const asRun = readRecord(ctx.root, target)
+  const target = opts.all ? null : opts._[1]
+  if (!target && !opts.all) fail('用法: devctl stop <runId|项目ID> | devctl stop --all')
+  const asRun = target ? readRecord(ctx.root, target) : null
   // stopRun 现在会等进程真的退出再返回（面板与 CLI 看到的是同一个结论）
-  const results = await stopRun(ctx.root, asRun ? { runId: target } : { projectId: target })
+  const results = await stopRun(
+    ctx.root,
+    opts.all ? { all: true } : asRun ? { runId: target } : { projectId: target }
+  )
   if (opts.json) {
     console.log(JSON.stringify(results, null, 2))
     return
   }
   if (!results.length) {
-    console.log(c.dim(`没有在运行的实例: ${target}`))
+    console.log(c.dim(`没有在运行的实例: ${opts.all ? '全部项目' : target}`))
     return
   }
   for (const r of results) {
@@ -467,15 +443,16 @@ async function cmdPorts(opts, ctx) {
   const rows = []
   const json = []
   for (const p of targets) {
-    const free = await isPortFree(p)
-    rows.push([String(p), free ? c.green('空闲') : c.red('占用')])
-    json.push({ port: p, free })
+    const result = await diagnosePort(p)
+    const owner = result.owners.map((o) => `${o.name || '?'} (${o.pid ?? '?'})`).join(', ')
+    rows.push([String(p), result.free ? c.green('空闲') : c.red('占用'), owner])
+    json.push(result)
   }
   if (opts.json) {
     console.log(JSON.stringify(json, null, 2))
     return
   }
-  console.log(renderTable(['端口', '状态'], rows))
+  console.log(renderTable(['端口', '状态', '占用进程'], rows))
 }
 
 /* ------------------------------ git 子命令 ------------------------------ */
@@ -677,6 +654,16 @@ async function cmdConfig(opts, ctx) {
 function cmdDoctor(opts, ctx) {
   const cfg = ctx.config
   const platform = platformInfo()
+  const { projects, excluded } = scanDetailed(ctx.root, cfg)
+  let manifest = readManifest(ctx.root)
+  let manifestState = compareManifest(ctx.root, projects, manifest)
+  let fixed = null
+  if (opts.fix) {
+    const written = writeManifest(ctx.root, projects, excluded)
+    fixed = repairState(ctx.root)
+    manifest = { ...readManifest(ctx.root), path: written.path }
+    manifestState = compareManifest(ctx.root, projects, manifest)
+  }
   const versions = listNodeVersions(cfg.toolchain.nvmRoot)
   const java = resolveJava(cfg.toolchain.javaHome)
   const maven = resolveMaven(cfg.toolchain.mavenHome)
@@ -709,6 +696,16 @@ function cmdDoctor(opts, ctx) {
     } ${maven.ok ? c.green('✓') : c.red('✗')}`
   )
   lines.push(`  defaultNode ${cfg.toolchain.defaultNode || c.dim('(不绑定)')}`)
+  lines.push(
+    `  manifest  ${manifestState.status === 'current' ? c.green('current') : c.yellow(manifestState.status)} ${
+      manifest.data?.generatedAt || ''
+    }`
+  )
+  if (fixed) {
+    lines.push(
+      `  --fix     清理 spec ${fixed.specFiles} · tmp ${fixed.tmpFiles} · 状态 ${fixed.records} · 日志 ${fixed.logs}`
+    )
+  }
 
   lines.push(`\n${c.bold('配置')}`)
   lines.push(`  devctl    v${VERSION}`)
@@ -727,6 +724,13 @@ function cmdDoctor(opts, ctx) {
           nodeVersions: versions,
           platform,
           configWarnings: cfg.warnings || [],
+          manifest: {
+            path: manifest.path,
+            exists: manifest.exists,
+            error: manifest.error,
+            ...manifestState,
+          },
+          ...(fixed ? { fixed } : {}),
           java,
           maven,
           defaultNode: cfg.toolchain.defaultNode,
@@ -755,7 +759,7 @@ ${c.bold('devctl')} —— 多仓工作区项目运行器
   ${c.blue('scan')}                     重新扫描并写 .devctl/manifest.json
   ${c.blue('run')} <项目> [任务]        启动（长驻，立即返回）
   ${c.blue('build')} <项目> [任务]      构建（阻塞，结束返回退出码）
-  ${c.blue('stop')} <runId|项目>        停止运行实例
+  ${c.blue('stop')} <runId|项目> | --all  停止指定实例或全部实例
   ${c.blue('status')}                   查看运行中实例与最近任务
   ${c.blue('logs')} <runId> [-f]        查看日志
   ${c.blue('ports')} [端口...]          端口占用检查
@@ -777,7 +781,7 @@ ${c.bold('devctl')} —— 多仓工作区项目运行器
                      commit <项目> --msg "..." [--all]  提交暂存区
                      push <项目>               推送（无 upstream 时 push -u）
   ${c.blue('config')} [--init]           查看配置文件路径；--init 按模板创建
-  ${c.blue('doctor')}                   工具链自检
+  ${c.blue('doctor')} [--fix] [--json]  工具链 / 配置 / manifest 自检；--fix 修复状态目录
   ${c.blue('--version')}                显示版本
 
 选项：
@@ -791,7 +795,8 @@ ${c.bold('devctl')} —— 多仓工作区项目运行器
   --timeout <ms>    构建超时
   --lines <n>       日志行数
   --n <条数>        git log 的提交条数（默认 20）
-  --all             git commit 先 add -A
+  --all             git commit 先 add -A；stop 时停止全部实例
+  --fix             doctor 重建 manifest 并清理状态目录
   --force           git delete 强制删除未合并分支（-D）
   --quiet, -q       构建时不回显子进程输出
   --follow, -f      日志跟随

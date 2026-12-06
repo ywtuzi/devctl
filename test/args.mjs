@@ -34,6 +34,8 @@ assert.equal(o.follow, true)
 assert.equal(o.force, true)
 assert.equal(o.quiet, true)
 assert.equal(o.all, true)
+o = parseArgs(['doctor', '--fix'])
+assert.equal(o.fix, true)
 
 // --msg= 里的空格不该被拆开
 o = parseArgs(['git', 'commit', 'p', '--msg=fix: a b'])

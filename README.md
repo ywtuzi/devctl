@@ -92,14 +92,14 @@ node /path/to/devctl/bin/devctl.js build my-api-service
 | `devctl scan` | 重新扫描并写 `.devctl/manifest.json` |
 | `devctl run <项目> [任务] [--port N] [--node X]` | 启动（长驻，立即返回） |
 | `devctl build <项目> [任务] [--timeout ms]` | 构建（阻塞，返回退出码） |
-| `devctl stop <runId\|项目>` | 停止 |
+| `devctl stop <runId\|项目> \| --all` | 停止指定实例或全部 devctl 实例 |
 | `devctl status [--json]` | 运行中的实例与最近任务 |
 | `devctl logs <runId> [--lines N] [-f]` | 查看日志 |
-| `devctl ports [端口...]` | 端口占用检查 |
+| `devctl ports [端口...]` | 端口占用检查，显示占用进程名与 PID |
 | `devctl exclude\|include <项目>` | 从列表剔除 / 选回 |
 | `devctl git <子命令> [项目] [分支] [--json]` | git 集成，见下 |
 | `devctl config [--init]` | 查看配置文件路径；`--init` 按默认模板创建 |
-| `devctl doctor [--json]` | 工具链自检 |
+| `devctl doctor [--json] [--fix]` | 工具链 / 配置 / manifest 自检；`--fix` 重建 manifest 并修复状态目录 |
 | `devctl --version` | 版本号 |
 
 全局选项：`--root <dir>`、`--json`、`--type maven\|node`、`--node`、`--port`、`--module`、
@@ -327,7 +327,7 @@ export function extraProjects(ctx)   // 可选：贡献目录扫描之外的项�
 
 ```
 .devctl/
-  manifest.json          扫描结果（devctl scan 写）
+  manifest.json          扫描结果（scan 写；doctor 读取并检测 stale）
   runs/<runId>.json      运行记录（PID + 启动身份指纹）
   logs/<runId>.log       日志（UTF-8）
   locks/build-*.lock     跨进程构建锁

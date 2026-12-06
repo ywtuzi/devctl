@@ -1,0 +1,160 @@
+// daemon 可测运行时：独立进程入口在 daemon.js，这里提供可注入依赖的 main(spec)。
+import { readFileSync, existsSync, openSync, writeSync, closeSync, unlinkSync } from 'node:fs'
+import { spawn } from 'node:child_process'
+import { makeDecoder, readRecord, writeRecord, processIdentity, killTree } from './runner.js'
+
+export function parseSpecText(text) {
+  const spec = JSON.parse(String(text || '').replace(/^\uFEFF/, ''))
+  for (const key of ['runId', 'root', 'logPath', 'cmd']) {
+    if (spec[key] == null) throw new Error(`spec 缺少 ${key}`)
+  }
+  return spec
+}
+
+/**
+ * 新协议通过 stdin 接收 spec；保留旧 specPath 仅用于兼容升级中的旧 CLI。
+ */
+export async function loadSpec({ argv = process.argv, stdin = process.stdin } = {}) {
+  const specPath = argv[2]
+  if (specPath === '--stdin') {
+    const chunks = []
+    for await (const chunk of stdin) chunks.push(chunk)
+    return parseSpecText(Buffer.concat(chunks).toString('utf8'))
+  }
+  if (!specPath || !existsSync(specPath)) throw new Error('缺少 spec')
+  const parsed = parseSpecText(readFileSync(specPath, 'utf8'))
+  try {
+    unlinkSync(specPath)
+  } catch {
+    /* ignore */
+  }
+  return parsed
+}
+
+/**
+ * 运行一个 daemon spec。返回进程退出码；长驻任务在子进程 close 后 resolve。
+ * 测试可注入文件、spawn、记录与信号依赖，不需要真的 process.exit。
+ */
+export async function main(spec, deps = {}) {
+  const open = deps.open || openSync
+  const close = deps.close || closeSync
+  const writeFd = deps.write || writeSync
+  const spawnProcess = deps.spawn || spawn
+  const readRec = deps.readRecord || readRecord
+  const writeRec = deps.writeRecord || writeRecord
+  const identity = deps.processIdentity || processIdentity
+  const kill = deps.killTree || killTree
+  const output = deps.stdout || process.stdout
+  const decode = deps.decode || makeDecoder(spec.encoding)
+
+  let fd
+  try {
+    fd = open(spec.logPath, 'w')
+  } catch (e) {
+    writeRec(spec.root, spec.runId, {
+      status: 'failed',
+      error: `无法写日志: ${e.message}`,
+      endedAt: new Date().toISOString(),
+    })
+    return 1
+  }
+
+  const shouldAbort = () => {
+    const status = readRec(spec.root, spec.runId)?.status
+    return status === 'stopped' || status === 'stale'
+  }
+  if (shouldAbort()) {
+    try { close(fd) } catch { /* ignore */ }
+    return 0
+  }
+
+  let child
+  try {
+    child = spawnProcess(spec.cmd, spec.args || [], {
+      cwd: spec.cwd,
+      env: spec.env,
+      shell: spec.shell,
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    })
+  } catch (e) {
+    writeRec(spec.root, spec.runId, {
+      status: 'failed',
+      error: String(e.message || e),
+      endedAt: new Date().toISOString(),
+    })
+    try { close(fd) } catch { /* ignore */ }
+    return 0
+  }
+
+  if (shouldAbort()) {
+    kill(child.pid)
+    try { close(fd) } catch { /* ignore */ }
+    return 0
+  }
+
+  return new Promise((resolve) => {
+    let settled = false
+    const signalHandlers = []
+    const finish = (code = 0) => {
+      if (settled) return
+      settled = true
+      if (deps.manageSignals !== false) {
+        for (const [signal, handler] of signalHandlers) process.removeListener(signal, handler)
+      }
+      try { close(fd) } catch { /* ignore */ }
+      resolve(code)
+    }
+    const currentStatus = () => readRec(spec.root, spec.runId)?.status || null
+    const writeOutput = (text) => {
+      if (!text) return
+      try { writeFd(fd, text) } catch { /* ignore */ }
+      try { output.write(text) } catch { /* ignore */ }
+    }
+
+    child.on('error', (err) => {
+      const prev = currentStatus()
+      writeRec(spec.root, spec.runId, {
+        status: prev === 'stopped' ? 'stopped' : 'failed',
+        error: err.message,
+        endedAt: new Date().toISOString(),
+      })
+      finish(0)
+    })
+    child.on('close', (code) => {
+      const prev = currentStatus()
+      writeRec(spec.root, spec.runId, {
+        status: prev === 'stopped' ? 'stopped' : code === 0 ? 'exited' : 'failed',
+        exitCode: code,
+        endedAt: new Date().toISOString(),
+      })
+      finish(0)
+    })
+    child.stdout?.on('data', (buf) => writeOutput(decode(buf)))
+    child.stderr?.on('data', (buf) => writeOutput(decode(buf)))
+
+    writeRec(spec.root, spec.runId, {
+      status: 'running',
+      pid: child.pid,
+      pidIdentity: identity(child.pid),
+    })
+    if (shouldAbort()) {
+      kill(child.pid)
+      writeRec(spec.root, spec.runId, { status: 'stopped', endedAt: new Date().toISOString() })
+      finish(0)
+      return
+    }
+
+    if (deps.manageSignals !== false) {
+      const shutdown = () => {
+        try { child.kill('SIGTERM') } catch { /* ignore */ }
+        writeRec(spec.root, spec.runId, { status: 'stopped', endedAt: new Date().toISOString() })
+        finish(0)
+      }
+      for (const signal of ['SIGTERM', 'SIGINT']) {
+        process.on(signal, shutdown)
+        signalHandlers.push([signal, shutdown])
+      }
+    }
+  })
+}

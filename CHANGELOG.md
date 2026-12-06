@@ -11,6 +11,12 @@
   Maven 默认编码和供展示使用的 shell 引号。
 - `src/config-schema.js`：配置类型、数值范围、字段路径校验；未知键给出 warning。
 - `toolchain.mavenEncoding` 配置，支持 `utf8 / gbk / gb2312 / gb18030`。
+- `devctl stop --all`：一条命令停止状态记录中的全部 running/starting 实例。
+- `devctl ports` 返回占用进程名与 PID；Windows 使用 netstat/tasklist，POSIX 使用 lsof/ss。
+- `devctl doctor` 读取并比较 manifest；`doctor --fix` 重建 manifest、清理旧 spec 和过期状态。
+- 100 仓扫描性能回归测试，保持无缓存实时扫描。
+- daemon 运行逻辑抽到可注入依赖的 `main(spec)`；补 spec 损坏、日志打不开、
+  spawn 失败和子进程早退单元测试。
 
 ### Fixed
 

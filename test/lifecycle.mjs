@@ -105,6 +105,7 @@ const runCli = (args) =>
 
 let runningRecord = null
 let decoy = null
+const allDecoys = []
 try {
   const config = loadConfig(root)
   const project = {
@@ -165,6 +166,30 @@ try {
   assert.equal(isAlive(runningRecord.pid), false)
   assert.equal(readRecord(root, runningRecord.runId).status, 'stopped')
   assert.equal(readStatus(root).running.length, 0)
+
+  // stop --all 的 core 语义：只收 devctl 记录中的实例，并逐项等待退出。
+  for (const id of ['all-a', 'all-b']) {
+    const proc = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {
+      stdio: 'ignore',
+      windowsHide: true,
+    })
+    allDecoys.push(proc)
+    await waitFor(() => isAlive(proc.pid))
+    const allId = runIdFor(id, 'dev')
+    writeRecord(root, allId, {
+      runId: allId,
+      projectId: id,
+      task: 'dev',
+      pid: proc.pid,
+      pidIdentity: processIdentity(proc.pid),
+      status: 'running',
+      startedAt: new Date().toISOString(),
+    })
+  }
+  const allResult = await stopRun(root, { all: true, waitMs: 5000 })
+  assert.equal(allResult.length, 2)
+  assert.ok(allResult.every((r) => r.stopped && r.gone))
+  assert.ok(allDecoys.every((proc) => !isAlive(proc.pid)))
 
   // 构建生命周期：两个 CLI 同时构建同一任务，只能有一个拿到跨进程锁。
   const [buildA, buildB] = await Promise.all([
@@ -254,6 +279,9 @@ try {
   console.log('lifecycle.mjs OK')
 } finally {
   if (decoy && isAlive(decoy.pid)) decoy.kill()
+  for (const proc of allDecoys) {
+    if (isAlive(proc.pid)) proc.kill()
+  }
   if (runningRecord && isAlive(runningRecord.pid)) {
     await stopRun(root, { runId: runningRecord.runId, waitMs: 2000 }).catch(() => {})
   }

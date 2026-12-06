@@ -820,9 +820,11 @@ async function killAndWait(pid, waitMs) {
  * starting 也纳入停止范围：daemon 还没来得及上报 pid 时被 stop，原来会被忽略，
  * 于是「点了停止但服务还是起来了」。
  */
-export async function stopRun(root, { runId, projectId, waitMs = 5000 }) {
+export async function stopRun(root, { runId, projectId, all = false, waitMs = 5000 }) {
   let recs = listRecords(root)
-  if (runId) recs = recs.filter((r) => r.runId === runId)
+  if (all) {
+    /* 停止全部 running / starting */
+  } else if (runId) recs = recs.filter((r) => r.runId === runId)
   else if (projectId) recs = recs.filter((r) => r.projectId === projectId)
   else throw new Error('需要 runId 或 projectId')
 
@@ -1074,6 +1076,33 @@ export function housekeep(root, { minIntervalMs = 6 * 3600 * 1000 } = {}) {
   } catch {
     return null
   }
+}
+
+/**
+ * doctor --fix 的状态目录修复：清掉旧版可能含完整 env 的 spec，
+ * 清理过期 tmp / 记录，并立即跑一遍锁与保留期家务。
+ */
+export function repairState(root) {
+  const paths = ensureState(root)
+  const removed = { specFiles: 0, tmpFiles: 0, records: 0, logs: 0 }
+  for (const file of readdirSync(paths.runs)) {
+    const p = join(paths.runs, file)
+    try {
+      if (file.endsWith('.spec.json')) {
+        unlinkSync(p)
+        removed.specFiles++
+      } else if (file.endsWith('.tmp') && Date.now() - statSync(p).mtimeMs > 60 * 60 * 1000) {
+        unlinkSync(p)
+        removed.tmpFiles++
+      }
+    } catch {
+      /* 下一次 --fix 再试 */
+    }
+  }
+  const swept = housekeep(root, { minIntervalMs: 0 }) || {}
+  removed.records = swept.records || 0
+  removed.logs = swept.logs || 0
+  return removed
 }
 
 /**

@@ -64,6 +64,7 @@ export {
   readLog,
   readLogTail,
   reconcileRecords,
+  repairState,
   startRun,
   buildTask,
   stopRun,
@@ -78,9 +79,20 @@ export {
   housekeep,
   gcState,
 } from './runner.js'
+export { MANIFEST_VERSION, buildManifest, writeManifest, readManifest, compareManifest } from './manifest.js'
+export { main as runDaemon, parseSpecText } from './daemon-main.js'
 
 /* ------------------------------ 端口 / 工具链 ------------------------------ */
-export { isPortFree, findFreePort, scanPorts } from './ports.js'
+export {
+  isPortFree,
+  findFreePort,
+  scanPorts,
+  diagnosePort,
+  portOwners,
+  parseNetstatOwners,
+  parseLsofOwners,
+  parseSsOwners,
+} from './ports.js'
 export { listNodeVersions, resolveNode, resolveJava, resolveMaven, buildEnv } from './toolchain.js'
 export {
   platformInfo,

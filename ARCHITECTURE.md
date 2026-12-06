@@ -165,6 +165,8 @@ Maven 默认 Windows GBK、POSIX UTF-8，可由 `toolchain.mavenEncoding` 覆盖
 | `src/config.js` | 配置加载、工作区根定位、prefs 读写 |
 | `src/config-schema.js` | 手写配置的类型、范围、字段路径和未知键校验 |
 | `src/platform.js` | 可执行名、PATH、where/which、nvm 布局、编码与展示引号 |
+| `src/manifest.js` | 扫描 manifest 的构建、原子写入、读取与 stale 比较 |
+| `src/daemon-main.js` | daemon 可测运行时；`main(spec, deps)` 注入 spawn / 文件 / 信号依赖 |
 | `src/util.js` | 排除规则匹配、CJK 宽度对齐、版本比较、BOM 处理 |
 | `src/args.js` | CLI 参数解析 |
 | `src/validate.js` | 入参校验（runId / 项目 ID / 分支 / 仓库内路径 / commit 信息） |
@@ -175,8 +177,8 @@ Maven 默认 Windows GBK、POSIX UTF-8，可由 `toolchain.mavenEncoding` 覆盖
 | `src/toolchain.js` | nvm 版本发现、Java/Maven 定位、子进程 env 组装 |
 | `src/runner.js` | 命令规格、spawn、解码、日志、运行记录、锁、GC、停止 |
 | `src/git.js` | git 集成：零 spawn 分支直读 / 按需快照 / 操作表与预演 |
-| `src/daemon.js` | 长驻任务守护进程 |
-| `src/ports.js` | 端口占用探测（connect 优先） |
+| `src/daemon.js` | 独立 daemon 入口，加载 stdin/file spec 并调用 `daemon-main.main()` |
+| `src/ports.js` | 端口占用探测（connect 优先）+ Windows netstat / POSIX lsof/ss 占用者诊断 |
 | `src/ui.js` | 表格与颜色（CLI 展示层，不属于公开 API） |
 | `dsh-plugin/core.js` | 插件侧：定位并加载核心 `src/api.js` |
 | `dsh-plugin/index.js` | 插件侧：HTTP 路由 + 宿主适配 + 缓存/并发 |

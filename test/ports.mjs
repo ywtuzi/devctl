@@ -3,7 +3,23 @@
 // 端口误判为空闲。这里把这个行为固化成回归测试。
 import assert from 'node:assert/strict'
 import net from 'node:net'
-import { isPortFree, findFreePort } from '../src/ports.js'
+import {
+  isPortFree,
+  findFreePort,
+  parseNetstatOwners,
+  parseLsofOwners,
+  parseSsOwners,
+} from '../src/ports.js'
+
+assert.deepEqual(
+  parseNetstatOwners('TCP    0.0.0.0:8080    0.0.0.0:0    LISTENING    1234\n', 8080),
+  [1234]
+)
+assert.deepEqual(parseLsofOwners('p4321\ncnode\n'), [{ pid: 4321, name: 'node' }])
+assert.deepEqual(
+  parseSsOwners('LISTEN 0 128 0.0.0.0:8080 0.0.0.0:* users:(("node",pid=5678,fd=20))'),
+  [{ pid: 5678, name: 'node' }]
+)
 
 const port = await findFreePort(39100, 200)
 assert.equal(typeof port, 'number', '应能找到一个空闲端口')

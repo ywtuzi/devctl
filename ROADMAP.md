@@ -55,10 +55,10 @@
 |---|---|---|---|
 | 代码完成，待 CI | 8 | **平台抽象 `src/platform.js`**：可执行后缀、PATH 分隔符、`where/which`、shell 引号、Maven 编码按 locale/配置 | `doctor` 在 macOS/Linux 给出可信结果；Maven 输出不乱码 |
 | 代码完成，待 CI | 9 | **配置 schema 校验**：`basePort` 数字、`maxDepth` 整数、未知键 warning、类型错直接报错（带字段路径） | 手写错的配置在 `devctl list` 时立刻报错，而不是运行到一半 |
-| 未开始 | 10 | **daemon / startRun 可测化**：`daemon.js` 暴露 `main(spec)`，`startRun` 注入 `spawn` / 计时器 | 单元测试覆盖"spec 损坏 / 日志打不开 / 子进程早退" |
-| 未开始 | 11 | **状态目录可读性**：`manifest.json` 有消费者（面板/CLI 用得上）或删掉；`.devctl` 增加 `doctor --fix` | 没有"只写不读"的文件 |
-| 未开始 | 12 | **端口与进程清理**：`devctl stop --all`、退出后端口占用诊断（谁占着 8080） | 一条命令收掉所有 devctl 起的进程 |
-| 未开始 | 13 | **扫描性能**：大工作区（100+ 仓）扫描耗时与并行化评估（不引入缓存，只并行 stat/parse） | 100 仓 `list` < 1s，不改变"无状态"语义 |
+| 代码完成，待 CI | 10 | **daemon / startRun 可测化**：`daemon.js` 暴露 `main(spec)`，`startRun` 注入 `spawn` / 计时器 | 单元测试覆盖"spec 损坏 / 日志打不开 / 子进程早退" |
+| 代码完成，待 CI | 11 | **状态目录可读性**：`manifest.json` 有消费者（面板/CLI 用得上）或删掉；`.devctl` 增加 `doctor --fix` | 没有"只写不读"的文件 |
+| 代码完成，待 CI | 12 | **端口与进程清理**：`devctl stop --all`、退出后端口占用诊断（谁占着 8080） | 一条命令收掉所有 devctl 起的进程 |
+| 代码完成，待 CI | 13 | **扫描性能**：大工作区（100+ 仓）扫描耗时与并行化评估（不引入缓存，只并行 stat/parse） | 100 仓 `list` < 1s，不改变"无状态"语义 |
 
 ## P2 — 分发与生态（1.0 之后）
 
