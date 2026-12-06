@@ -89,6 +89,6 @@
 
 ## 下一步（建议顺序）
 
-1. 合并 `feat/p1-platform-config` 到 main；重新评估下一个小版本号与发布节奏。
+1. 新接手者先读 `HANDOFF.md`；P1 已合并 main，下一步决定是否发布核心 `0.4.0`。
 2. 保持 Git/tag 分发与本地 bundle 可用；npm registry 发布作为可选的后续发布任务。
 3. 未来有 npm 账号后，先认领 `@ywtuzi` scope，再执行发布检查、dry-run 和正式 publish。
