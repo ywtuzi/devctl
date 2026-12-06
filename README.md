@@ -385,6 +385,11 @@ npm run plugin:bundle          # 生成 dist/dsh-plugin（内含 vendor/ 核心�
 
 安装方式与配置说明见 [`dsh-plugin/README.md`](dsh-plugin/README.md)。
 
+## 路线图
+
+方向、优先级与验收标准见 [ROADMAP.md](ROADMAP.md)。当前基线：`devctl v0.2.0`（API v1）+
+`dsh-devctl-panel v2.0.0`。
+
 ## 测试
 
 ```bash
