@@ -53,12 +53,12 @@
 
 | 状态 | # | 任务 | 验收 |
 |---|---|---|---|
-| 代码完成，待 CI | 8 | **平台抽象 `src/platform.js`**：可执行后缀、PATH 分隔符、`where/which`、shell 引号、Maven 编码按 locale/配置 | `doctor` 在 macOS/Linux 给出可信结果；Maven 输出不乱码 |
-| 代码完成，待 CI | 9 | **配置 schema 校验**：`basePort` 数字、`maxDepth` 整数、未知键 warning、类型错直接报错（带字段路径） | 手写错的配置在 `devctl list` 时立刻报错，而不是运行到一半 |
-| 代码完成，待 CI | 10 | **daemon / startRun 可测化**：`daemon.js` 暴露 `main(spec)`，`startRun` 注入 `spawn` / 计时器 | 单元测试覆盖"spec 损坏 / 日志打不开 / 子进程早退" |
-| 代码完成，待 CI | 11 | **状态目录可读性**：`manifest.json` 有消费者（面板/CLI 用得上）或删掉；`.devctl` 增加 `doctor --fix` | 没有"只写不读"的文件 |
-| 代码完成，待 CI | 12 | **端口与进程清理**：`devctl stop --all`、退出后端口占用诊断（谁占着 8080） | 一条命令收掉所有 devctl 起的进程 |
-| 代码完成，待 CI | 13 | **扫描性能**：大工作区（100+ 仓）扫描耗时与并行化评估（不引入缓存，只并行 stat/parse） | 100 仓 `list` < 1s，不改变"无状态"语义 |
+| 完成 | 8 | **平台抽象 `src/platform.js`**：可执行后缀、PATH 分隔符、`where/which`、shell 引号、Maven 编码按 locale/配置 | `doctor` 在 macOS/Linux 给出可信结果；Maven 输出不乱码 |
+| 完成 | 9 | **配置 schema 校验**：`basePort` 数字、`maxDepth` 整数、未知键 warning、类型错直接报错（带字段路径） | 手写错的配置在 `devctl list` 时立刻报错，而不是运行到一半 |
+| 完成 | 10 | **daemon / startRun 可测化**：`daemon.js` 暴露 `main(spec)`，`startRun` 注入 `spawn` / 计时器 | 单元测试覆盖"spec 损坏 / 日志打不开 / 子进程早退" |
+| 完成 | 11 | **状态目录可读性**：`manifest.json` 有消费者（面板/CLI 用得上）或删掉；`.devctl` 增加 `doctor --fix` | 没有"只写不读"的文件 |
+| 完成 | 12 | **端口与进程清理**：`devctl stop --all`、退出后端口占用诊断（谁占着 8080） | 一条命令收掉所有 devctl 起的进程 |
+| 完成 | 13 | **扫描性能**：大工作区（100+ 仓）扫描耗时与并行化评估（不引入缓存，只并行 stat/parse） | 100 仓 `list` < 1s，不改变"无状态"语义 |
 
 ## P2 — 分发与生态（1.0 之后）
 
@@ -89,6 +89,6 @@
 
 ## 下一步（建议顺序）
 
-1. 开始 P1：平台抽象、配置 schema 校验、daemon/startRun 可测化。
+1. 合并 `feat/p1-platform-config` 到 main；重新评估下一个小版本号与发布节奏。
 2. 保持 Git/tag 分发与本地 bundle 可用；npm registry 发布作为可选的后续发布任务。
 3. 未来有 npm 账号后，先认领 `@ywtuzi` scope，再执行发布检查、dry-run 和正式 publish。
