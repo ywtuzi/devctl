@@ -7,8 +7,20 @@ import { join } from 'node:path'
 let failed = 0
 const ok = (name, cond) => {
   console.log(`${cond ? '✓' : '✗'} ${name}`)
-  if (!cond) failed++
+  if (!cond) {
+    failed++
+    console.log(`::error title=git.mjs assertion failed::${name}`)
+  }
 }
+
+const annotateCrash = (error) => {
+  const message = String((error && error.stack) || error || 'unknown error').replace(/\r?\n/g, ' ')
+  console.log(`::error title=git.mjs crash::${message.slice(0, 1000)}`)
+  console.error(error)
+  process.exit(1)
+}
+process.on('uncaughtException', annotateCrash)
+process.on('unhandledRejection', annotateCrash)
 
 // parseStatusSb
 let r = parseStatusSb('## main...origin/main [ahead 2, behind 1]\n M a.js\n?? b.txt\nM  c.js\n')
