@@ -1,10 +1,10 @@
 // 配置 schema：字段路径错误、未知键 warning、编码规范化。
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { loadConfig } from '../src/config.js'
 import { validateConfig, ConfigValidationError } from '../src/config-schema.js'
+import { makeTmp, removeTmp } from './tmp.mjs'
 
 let r = validateConfig({
   _comment: ['ok'],
@@ -30,7 +30,7 @@ assert.throws(
   /toolchain\.mavenEncoding/
 )
 
-const root = mkdtempSync(join(tmpdir(), 'devctl-config-schema-'))
+const root = makeTmp('devctl-config-schema-')
 try {
   writeFileSync(
     join(root, 'devctl.config.json'),
@@ -41,7 +41,7 @@ try {
   assert.equal(cfg.toolchain.mavenEncoding, 'gbk')
   assert.ok(cfg.warnings.some((w) => w.includes('unexpected')))
 } finally {
-  rmSync(root, { recursive: true, force: true })
+  removeTmp(root)
 }
 
 console.log('config-schema.mjs OK')

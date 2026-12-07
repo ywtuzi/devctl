@@ -3,10 +3,14 @@
 本仓有两个独立发版的项目：核心 `devctl` 与 DSH 面板插件 `dsh-devctl-panel`。
 版本号互不同步：插件只承诺核心的 `API_VERSION`（见 `src/api.js`）。
 
-## Unreleased
+## devctl 0.4.0 — 2026-12-07
 
 ### Added
 
+- `test/tmp.mjs`：测试统一的临时目录创建/删除（`makeTmp` / `removeTmp`）。Windows 上经过
+  git commit 的临时目录 `fs.rmSync` 会报 EPERM，现在退回 `cmd rmdir /s /q`；仍失败则抛出，
+  并拒绝删除系统临时目录之外的路径。附回归测试 `test/tmp-cleanup.mjs`。
+- `dsh-plugin` 自己的 `npm test` 补上此前遗漏的 `test/http.mjs`（根目录 `plugin:test` 已包含）。
 - `src/platform.js`：统一可执行名、PATH 分隔符、`where/which`、Windows/POSIX nvm 布局、
   Maven 默认编码和供展示使用的 shell 引号。
 - `src/config-schema.js`：配置类型、数值范围、字段路径校验；未知键给出 warning。
@@ -20,6 +24,13 @@
 
 ### Fixed
 
+- `readRecord` / `listRecords` 不再把瞬态读错误当成「记录不存在」：Windows 上 `renameSync` 替换目标期间
+  `existsSync` 会短暂返回 false，并发写下约 3% 的读返回错误的 null，可能让 `buildTask` 收尾把已标
+  `stopped` 的记录覆盖回 `success/failed`。现在只有 `ENOENT` 才视为不存在，其余在 ~60ms 内重试。
+  附并发写压力回归 `test/record-race.mjs`。
+- 所有测试统一改用 `test/tmp.mjs` 清理临时目录（共 14 个文件），不再各自写 `rmSync`。
+- `test/git.mjs` 清理临时仓时不再静默吞掉删除失败（每次运行会泄漏一个 `devctl-gitlog-*` 目录）；
+  `dsh-plugin/test/http.mjs` 在 Windows 本机不再于断言全部通过后因清理 EPERM 以退出码 1 结束。
 - Linux/macOS 子进程 PATH 不再错误使用 Windows 的 `;`。
 - POSIX nvm 的 `vX/bin/node` 与 `lib/node_modules/npm` 布局现在可被识别。
 - POSIX Maven 输出默认按 UTF-8 解码，不再统一定为 GBK。
@@ -59,6 +70,15 @@
   不再因 `config.prefs` 为空而抛错。
 - Linux/macOS worktree 的 `.git` 文件改为按 `path.isAbsolute()` 判断绝对路径；
   修复 POSIX 绝对 gitdir 被错误拼成相对路径、分支速览返回 null。
+
+## dsh-devctl-panel 2.1.1 — 2026-12-07
+
+### Fixed
+
+- 工作区根推导不再被核心签出里陈旧的 `.devctl/` 带偏：`findWorkspaceRoot` 改为两遍扫描，强标记
+  `devctl.config.json` 优先，找不到才退回弱标记 `.devctl`；从核心签出（`<workspace>/devctl`）推导时
+  跳过核心目录自身的 `.devctl`。此前 DSH 不是从工作区启动时，面板会把核心签出自己当成根，只剩 1 个
+  `dsh-plugin` 项目。函数移入 `core.js` 并导出，`test/http.mjs` 用临时目录覆盖三种标记组合。
 
 ## dsh-devctl-panel 2.1.0 — 2026-12-06
 

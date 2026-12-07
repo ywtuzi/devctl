@@ -1,7 +1,6 @@
 // 平台抽象：Windows/POSIX 的可执行名、PATH、编码和 shell 展示引号。
 import assert from 'node:assert/strict'
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import {
   executableName,
@@ -21,6 +20,7 @@ import {
   resolveJava,
   resolveMaven,
 } from '../src/toolchain.js'
+import { makeTmp, removeTmp } from './tmp.mjs'
 
 assert.equal(executableName('node', 'win32'), 'node.exe')
 assert.equal(executableName('node', 'linux'), 'node')
@@ -44,7 +44,7 @@ assert.equal(platformInfo('win32').maven, 'mvn.cmd')
 
 // 当前平台真实解析
 assert.ok(findOnPath('node'), 'PATH 上应能找到当前 Node')
-const tmp = mkdtempSync(join(tmpdir(), 'devctl-platform-'))
+const tmp = makeTmp('devctl-platform-')
 try {
   const jdk = join(tmp, 'jdk')
   mkdirSync(join(jdk, 'bin'), { recursive: true })
@@ -84,7 +84,7 @@ try {
   assert.ok(env[key].includes(pathSeparator()))
   assert.ok(env[key].startsWith(join(posixNode, 'bin')))
 } finally {
-  rmSync(tmp, { recursive: true, force: true })
+  removeTmp(tmp)
 }
 
 console.log('platform.mjs OK')

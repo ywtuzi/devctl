@@ -1,13 +1,13 @@
 // 探测器契约：注册表可扩展、兜底语义、额外项目贡献
 import assert from 'node:assert/strict'
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { mkdirSync, writeFileSync } from 'node:fs'
 import { join, dirname } from 'node:path'
 import { detectFacets, hasBuildFile, collectExtraProjects, register, list } from '../src/detectors/index.js'
 import { loadConfig } from '../src/config.js'
 import { defaultMavenEncoding } from '../src/platform.js'
+import { makeTmp, removeTmp } from './tmp.mjs'
 
-const root = mkdtempSync(join(tmpdir(), 'devctl-det-'))
+const root = makeTmp('devctl-det-')
 const write = (rel, content = '') => {
   const p = join(root, rel)
   mkdirSync(dirname(p), { recursive: true })
@@ -160,5 +160,5 @@ ${dist}
 
   console.log('detectors.mjs OK')
 } finally {
-  rmSync(root, { recursive: true, force: true })
+  removeTmp(root)
 }

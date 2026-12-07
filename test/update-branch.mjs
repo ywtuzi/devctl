@@ -1,12 +1,11 @@
 // 端到端复现：git update（不切分支快进）在真实 git 仓库上的行为
-import { mkdirSync, writeFileSync, rmSync } from 'node:fs'
+import { mkdirSync, writeFileSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { gitUpdateBranch, gitBranches } from '../src/git.js'
+import { makeTmp, removeTmp } from './tmp.mjs'
 
-const tmp = join(tmpdir(), `devctl-upd-${Date.now()}`)
-mkdirSync(tmp, { recursive: true })
+const tmp = makeTmp('devctl-upd-')
 const sh = (cmd, args, cwd) => execFileSync(cmd, args, { cwd, encoding: 'utf8' })
 
 try {
@@ -55,5 +54,5 @@ try {
   console.log('origin/main tip =', sh('git', ['rev-parse', '--short', 'origin/main'], repo).trim())
   console.log(main.behind === 0 ? 'PASS' : 'FAIL')
 } finally {
-  rmSync(tmp, { recursive: true, force: true })
+  removeTmp(tmp)
 }

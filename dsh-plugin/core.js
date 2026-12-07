@@ -39,6 +39,36 @@ export function isCoreDir(dir) {
   }
 }
 
+/**
+ * 向上找「工作区根」。
+ *
+ * 两遍扫描，强标记优先：
+ *   1. devctl.config.json（人写的配置，只可能出现在真正的工作区根）
+ *   2. .devctl/（跑过 devctl 留下的运行态，弱标记：在核心签出里跑一次 CLI 也会留下）
+ *
+ * 为什么弱标记要后找、且可以跳过起点：核心签出 <workspace>/devctl/ 里常有一个
+ * 陈旧的 .devctl/（gitignore 掉、没人清理）。若从核心目录向上第一层就认 .devctl，
+ * 会把核心签出自己当成工作区根，面板只剩 1 个 dsh-plugin 项目。
+ *
+ * @param {string} startDir 起点目录
+ * @param {{weakFrom?: string|null}} [opts] 弱标记从哪个目录开始找（默认与 startDir 相同；
+ *   传父目录可跳过起点自身的 .devctl）
+ * @returns {string|null}
+ */
+export function findWorkspaceRoot(startDir, { weakFrom = null } = {}) {
+  const walk = (from, marker) => {
+    let dir = from
+    for (let i = 0; dir && i < 8; i++) {
+      if (existsSync(join(dir, marker))) return dir
+      const parent = dirname(dir)
+      if (parent === dir) break
+      dir = parent
+    }
+    return null
+  }
+  return walk(startDir, 'devctl.config.json') || walk(weakFrom || startDir, '.devctl')
+}
+
 /** 核心根目录 → CLI 入口 */
 export function cliOfCore(coreDir) {
   return coreDir ? join(coreDir, 'bin', 'devctl.js') : null

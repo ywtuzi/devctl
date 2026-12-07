@@ -1,18 +1,19 @@
 // 插件 HTTP 守卫：会话 cookie、同源、Content-Type 与错误状态。
 // 不启动真实面板或项目，只调用 apply() 注册的 handler。
 import assert from 'node:assert/strict'
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
-import { tmpdir } from 'node:os'
 import { Readable } from 'node:stream'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { apply } from '../index.js'
+import { findWorkspaceRoot } from '../core.js'
+import { makeTmp, removeTmp } from '../../test/tmp.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const REPO = join(HERE, '..', '..')
 const PLUGIN_PKG = JSON.parse(readFileSync(join(HERE, '..', 'package.json'), 'utf8'))
-const root = mkdtempSync(join(tmpdir(), 'devctl-plugin-http-'))
+const root = makeTmp('devctl-plugin-http-')
 mkdirSync(join(root, 'web'), { recursive: true })
 writeFileSync(
   join(root, 'web', 'package.json'),
@@ -195,7 +196,28 @@ try {
   r = await request('/git-diff?id=web&path=../outside.txt', { headers: { cookie } })
   assert.equal(r.status, 400)
 
+  // 6) 工作区根推导：强标记 devctl.config.json 优先；核心签出里陈旧的 .devctl 不能让核心目录自己成为根
+  {
+    const ws = makeTmp('devctl-wsroot-')
+    const core = join(ws, 'devctl')
+    mkdirSync(join(core, '.devctl'), { recursive: true }) // 11/19 遗留的那种
+    mkdirSync(join(ws, '.devctl'), { recursive: true })
+    writeFileSync(join(ws, 'devctl.config.json'), '{}', 'utf8')
+    assert.equal(findWorkspaceRoot(core), ws, '有 config.json 时必须以 config 所在目录为根')
+    assert.equal(findWorkspaceRoot(core, { weakFrom: join(core, 'sub') }), ws)
+
+    // 没有 config.json：弱标记 .devctl 向上找；从核心目录推导时必须跳过核心目录自身
+    unlinkSync(join(ws, 'devctl.config.json'))
+    assert.equal(findWorkspaceRoot(core), core, '不跳过时第一层 .devctl 会命中核心目录（这正是 bug 场景）')
+    assert.equal(findWorkspaceRoot(core, { weakFrom: dirname(core) }), ws, '跳过核心目录后应命中工作区的 .devctl')
+    assert.equal(findWorkspaceRoot(join(ws, 'nope', 'deeper'), { weakFrom: dirname(core) }), ws, '起点不存在也能向上找到')
+    const none = makeTmp('devctl-wsroot-none-')
+    assert.equal(findWorkspaceRoot(none), null, '没有任何标记 → null')
+    removeTmp(none)
+    removeTmp(ws)
+  }
+
   console.log('http.mjs OK')
 } finally {
-  rmSync(root, { recursive: true, force: true })
+  removeTmp(root)
 }

@@ -1,16 +1,15 @@
 // daemon main(spec)：spec 损坏、日志打不开、spawn 失败、子进程早退。
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
-import { mkdtempSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { main, parseSpecText } from '../src/daemon.js'
 import { ensureState, readRecord, writeRecord } from '../src/runner.js'
+import { makeTmp, removeTmp } from './tmp.mjs'
 
 assert.throws(() => parseSpecText('{'), SyntaxError)
 assert.throws(() => parseSpecText('{}'), /缺少 runId/)
 
-const root = mkdtempSync(join(tmpdir(), 'devctl-daemon-unit-'))
+const root = makeTmp('devctl-daemon-unit-')
 const spec = {
   runId: 'daemon_test_1',
   root,
@@ -79,5 +78,5 @@ try {
 
   console.log('daemon.mjs OK')
 } finally {
-  rmSync(root, { recursive: true, force: true })
+  removeTmp(root)
 }

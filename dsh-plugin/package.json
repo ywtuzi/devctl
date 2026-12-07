@@ -1,6 +1,6 @@
 {
   "name": "dsh-devctl-panel",
-  "version": "2.1.0",
+  "version": "2.1.1",
   "private": true,
   "type": "module",
   "description": "工作区项目运行器面板：一键启动/打包前后端项目（devctl 的 DSH 前端）",
@@ -19,10 +19,10 @@
     "icon.svg"
   ],
   "scripts": {
-    "test": "node test/boundary.mjs && node test/resolve.mjs"
+    "test": "node test/boundary.mjs && node test/resolve.mjs && node test/http.mjs"
   },
   "peerDependencies": {
-    "@ywtuzi/devctl": "^0.3.0"
+    "@ywtuzi/devctl": "^0.4.0"
   },
   "peerDependenciesMeta": {
     "@ywtuzi/devctl": {

@@ -5,13 +5,10 @@ import { execFile, spawn } from 'node:child_process'
 import {
   existsSync,
   mkdirSync,
-  mkdtempSync,
   readFileSync,
   readdirSync,
-  rmSync,
   writeFileSync,
 } from 'node:fs'
-import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
@@ -28,8 +25,9 @@ import {
   writeRecord,
 } from '../src/runner.js'
 import { loadConfig } from '../src/config.js'
+import { makeTmp, removeTmp } from './tmp.mjs'
 
-const root = mkdtempSync(join(tmpdir(), 'devctl-lifecycle-'))
+const root = makeTmp('devctl-lifecycle-')
 const REPO = join(dirname(fileURLToPath(import.meta.url)), '..')
 const fixture = join(root, 'fixture')
 const failingFixture = join(root, 'failing')
@@ -286,5 +284,5 @@ try {
     await stopRun(root, { runId: runningRecord.runId, waitMs: 2000 }).catch(() => {})
   }
   assert.equal(existsSync(root), true)
-  rmSync(root, { recursive: true, force: true })
+  removeTmp(root)
 }

@@ -1,8 +1,8 @@
 // git 集成：分支直读（零 spawn）+ 按需 status/branches + 显式操作
 import { parseStatusSb, readBranchFast, findGitDir, parseNumstat, numstatNewPath, gitLog } from '../src/git.js'
-import { mkdtempSync, writeFileSync, mkdirSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { writeFileSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
+import { makeTmp, removeTmp } from './tmp.mjs'
 
 let failed = 0
 const ok = (name, cond) => {
@@ -82,7 +82,7 @@ ok('staged flag', r.files.find((f) => f.path === 'new.js')?.staged === true && r
 }
 
 // readBranchFast：临时目录构造 .git
-const tmp = mkdtempSync(join(tmpdir(), 'devctl-git-'))
+const tmp = makeTmp('devctl-git-')
 try {
   const repo = join(tmp, 'repo')
   mkdirSync(join(repo, '.git'), { recursive: true })
@@ -108,12 +108,12 @@ try {
   writeFileSync(join(wtGit, 'HEAD'), 'ref: refs/heads/wt-branch\n')
   ok('worktree .git file', readBranchFast(wt).branch === 'wt-branch')
 } finally {
-  rmSync(tmp, { recursive: true, force: true })
+  removeTmp(tmp)
 }
 
 // gitLog：真实临时仓 + rev 注入防护（e2e，spawn 一次 git）
 {
-  const ltmp = mkdtempSync(join(tmpdir(), 'devctl-gitlog-'))
+  const ltmp = makeTmp('devctl-gitlog-')
   const repo = join(ltmp, 'repo')
   mkdirSync(repo, { recursive: true })
   writeFileSync(join(repo, 'package.json'), '{"name":"logrepo"}\n')
@@ -139,8 +139,7 @@ try {
     const bad = await gitLog(repo, '--evil')
     ok('gitLog rejects dash rev', bad.ok === false)
   } finally {
-    // Windows 下 git 句柄/杀软可能短暂锁文件：清理失败不判失败，留给系统临时目录
-    try { rmSync(ltmp, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }) } catch { /* ignore */ }
+    removeTmp(ltmp)
   }
 }
 
