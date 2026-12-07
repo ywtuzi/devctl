@@ -1,12 +1,12 @@
 // 扫描与解析：在临时目录里构造假工作区，验证识别规则
 import assert from 'node:assert/strict'
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { mkdirSync, writeFileSync } from 'node:fs'
 import { join, dirname, relative } from 'node:path'
 import { loadConfig, savePrefs } from '../src/config.js'
 import { scanDetailed } from '../src/scan.js'
+import { makeTmp, removeTmp } from './tmp.mjs'
 
-const root = mkdtempSync(join(tmpdir(), 'devctl-scan-'))
+const root = makeTmp('devctl-scan-')
 const write = (rel, content) => {
   const p = join(root, rel)
   mkdirSync(dirname(p), { recursive: true })
@@ -194,7 +194,7 @@ try {
   )
 
   // —— extraRoots 的相对路径按工作区根解析（不是进程 cwd）——
-  const outside = mkdtempSync(join(tmpdir(), 'devctl-extra-'))
+  const outside = makeTmp('devctl-extra-')
   try {
     mkdirSync(join(outside, 'repo'), { recursive: true })
     writeFileSync(join(outside, 'repo', 'package.json'), JSON.stringify({ name: 'x', scripts: { dev: 'vite' } }))
@@ -206,10 +206,10 @@ try {
       'extraRoots 的相对路径应以工作区根为基准'
     )
   } finally {
-    rmSync(outside, { recursive: true, force: true })
+    removeTmp(outside)
   }
 
   console.log('scan.mjs OK')
 } finally {
-  rmSync(root, { recursive: true, force: true })
+  removeTmp(root)
 }

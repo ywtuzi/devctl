@@ -4,11 +4,11 @@
 // 只想发一个模块时要用 -pl，但 -am 会把这个模块的上游一起拉进 reactor，
 // 于是 deploy/install 会连带作用在它们身上——发得比预期更多。
 import assert from 'node:assert/strict'
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { mkdirSync, writeFileSync } from 'node:fs'
 import { join, dirname } from 'node:path'
 import { withModuleArgs, withProfileArgs } from '../src/runner.js'
 import { buildPlan } from '../src/plan.js'
+import { makeTmp, removeTmp } from './tmp.mjs'
 
 // 1) 纯函数：追加 -pl，并把已有的 -pl / -am 换掉
 assert.deepEqual(
@@ -45,7 +45,7 @@ assert.deepEqual(
 )
 
 // 2) 计划层：只认 pom 里声明过的模块，命令里必须真的带 -pl
-const root = mkdtempSync(join(tmpdir(), 'devctl-mod-'))
+const root = makeTmp('devctl-mod-')
 const write = (rel, content = '') => {
   const p = join(root, rel)
   mkdirSync(dirname(p), { recursive: true })
@@ -128,5 +128,5 @@ try {
 
   console.log('module.mjs OK')
 } finally {
-  rmSync(root, { recursive: true, force: true })
+  removeTmp(root)
 }

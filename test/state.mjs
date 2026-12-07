@@ -1,8 +1,7 @@
 // 运行态：记录自愈 / 日志增量读取 / 构建锁 / 保留期清理
 // 全部在临时目录里构造，不碰真实工作区。
 import assert from 'node:assert/strict'
-import { mkdtempSync, mkdirSync, writeFileSync, appendFileSync, readFileSync, existsSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { mkdirSync, writeFileSync, appendFileSync, readFileSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
 import {
   readStatus,
@@ -17,8 +16,9 @@ import {
   processIdentity,
   processIdentityMatches,
 } from '../src/runner.js'
+import { makeTmp, removeTmp } from './tmp.mjs'
 
-const root = mkdtempSync(join(tmpdir(), 'devctl-state-'))
+const root = makeTmp('devctl-state-')
 const runs = join(root, '.devctl', 'runs')
 const logs = join(root, '.devctl', 'logs')
 mkdirSync(runs, { recursive: true })
@@ -144,6 +144,5 @@ try {
 
   console.log('state.mjs OK')
 } finally {
-  const { rmSync } = await import('node:fs')
-  rmSync(root, { recursive: true, force: true })
+  removeTmp(root)
 }

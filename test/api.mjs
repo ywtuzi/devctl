@@ -1,10 +1,10 @@
 // 公开 API（src/api.js）：宿主（DSH 面板）只允许通过这里复用核心逻辑。
 // 这个文件是契约测试：改动导出、项目 wire 形状、状态词汇都会在这里失败。
 import assert from 'node:assert/strict'
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { mkdirSync, writeFileSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import * as api from '../src/api.js'
+import { makeTmp, removeTmp } from './tmp.mjs'
 
 // 1) 元信息
 assert.equal(api.API_VERSION, 1)
@@ -70,7 +70,7 @@ assert.deepEqual(wire.tasks[0], {
 
 // 7) 公开 scan() 允许省略 config：内部按 root 加载；显式 config 仍优先
 {
-  const scanRoot = mkdtempSync(join(tmpdir(), 'devctl-scan-api-'))
+  const scanRoot = makeTmp('devctl-scan-api-')
   try {
     mkdirSync(join(scanRoot, 'app'), { recursive: true })
     writeFileSync(join(scanRoot, 'app', 'package.json'), JSON.stringify({ name: 'app' }), 'utf8')
@@ -78,7 +78,7 @@ assert.deepEqual(wire.tasks[0], {
     assert.equal(projects.length, 1)
     assert.equal(projects[0].id, 'app')
   } finally {
-    rmSync(scanRoot, { recursive: true, force: true })
+    removeTmp(scanRoot)
   }
 }
 // 老探测器的项目没有 warnings 字段也不能炸
@@ -103,7 +103,7 @@ assert.equal(api.GIT_OP_SPECS.delete.force, true)
 assert.equal(api.gitCommandPreview['merge-abort'](), 'git merge --abort')
 
 // 6) 运行态读接口（临时工作区）
-const root = mkdtempSync(join(tmpdir(), 'devctl-api-'))
+const root = makeTmp('devctl-api-')
 try {
   mkdirSync(join(root, '.devctl', 'runs'), { recursive: true })
   mkdirSync(join(root, '.devctl', 'logs'), { recursive: true })
@@ -121,12 +121,12 @@ try {
   assert.deepEqual(log.lines, ['a', 'b'])
   assert.doesNotThrow(() => api.assertSafeRunId(runId))
 } finally {
-  rmSync(root, { recursive: true, force: true })
+  removeTmp(root)
 }
 
 // 8) 配置文件模板：面板 ⚙ 与 devctl config --init 共用
 {
-  const csRoot = mkdtempSync(join(tmpdir(), 'devctl-config-'))
+  const csRoot = makeTmp('devctl-config-')
   try {
     const created = api.ensureConfigFile(csRoot)
     assert.equal(created.created, true)
@@ -143,7 +143,7 @@ try {
     assert.equal(again.created, false)
     assert.equal(JSON.parse(readFileSync(again.path, 'utf8')).overrides.x.basePort, 1234)
   } finally {
-    rmSync(csRoot, { recursive: true, force: true })
+    removeTmp(csRoot)
   }
 }
 

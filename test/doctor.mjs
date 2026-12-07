@@ -4,18 +4,16 @@ import { execFileSync } from 'node:child_process'
 import {
   existsSync,
   mkdirSync,
-  mkdtempSync,
   readFileSync,
-  rmSync,
   writeFileSync,
 } from 'node:fs'
-import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { makeTmp, removeTmp } from './tmp.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const CLI = join(HERE, '..', 'bin', 'devctl.js')
-const root = mkdtempSync(join(tmpdir(), 'devctl-doctor-'))
+const root = makeTmp('devctl-doctor-')
 const app = join(root, 'app')
 const runs = join(root, '.devctl', 'runs')
 mkdirSync(app, { recursive: true })
@@ -43,7 +41,7 @@ try {
   assert.equal(manifest.version, 1)
   assert.equal(manifest.projects[0].id, 'app')
 
-  rmSync(app, { recursive: true, force: true })
+  removeTmp(app)
   const stale = doctor([])
   assert.equal(stale.manifest.exists, true)
   assert.equal(stale.manifest.sameProjects, false)
@@ -51,5 +49,5 @@ try {
 
   console.log('doctor.mjs OK')
 } finally {
-  rmSync(root, { recursive: true, force: true })
+  removeTmp(root)
 }
