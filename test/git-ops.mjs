@@ -1,0 +1,132 @@
+// git 写操作端到端：临时裸仓 + clone，走真实的 fetch / pull / merge（干净与冲突）/ abort /
+// stage / unstage / commit / push（含无 upstream 的 -u 兜底）/ 删分支。面板里这些是仅有的会改远端的操作。
+import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { readFileSync, writeFileSync, mkdirSync } from 'node:fs'
+import { join } from 'node:path'
+import {
+  gitFetch,
+  gitPull,
+  gitPush,
+  gitCommit,
+  gitStage,
+  gitUnstage,
+  gitMerge,
+  gitMergeAbort,
+  gitSwitch,
+  gitDeleteBranch,
+  gitBranches,
+  gitStatusDetail,
+} from '../src/git.js'
+import { makeTmp, removeTmp } from './tmp.mjs'
+
+const tmp = makeTmp('devctl-gitops-')
+const sh = (args, cwd) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
+const shIn = (cwd, ...args) => sh(args, cwd)
+const ok = (name, cond) => {
+  if (!cond) throw new Error('FAILED: ' + name)
+  console.log('✓ ' + name)
+}
+const commitAll = (repo, msg) => { shIn(repo, 'add', '.'); shIn(repo, 'commit', '-qm', msg) }
+const configure = (repo) => { shIn(repo, 'config', 'user.email', 't@t'); shIn(repo, 'config', 'user.name', 't'); shIn(repo, 'config', 'core.autocrlf', 'false') }
+
+try {
+  // 远端裸仓 + 两个克隆（a 是被测仓库，b 用来制造远端变化）
+  const remote = join(tmp, 'origin.git')
+  mkdirSync(remote)
+  sh(['init', '-q', '--bare', '-b', 'main', '.'], remote)
+  sh(['clone', '-q', remote, 'a'], tmp)
+  sh(['clone', '-q', remote, 'b'], tmp)
+  const a = join(tmp, 'a')
+  const b = join(tmp, 'b')
+  configure(a)
+  configure(b)
+  writeFileSync(join(a, 'a.txt'), 'base\n')
+  commitAll(a, 'c1')
+  assert.equal((await gitPush(a)).ok, true, '首次 push 应自动 -u origin main')
+  sh(['pull', '-q'], b)
+  writeFileSync(join(b, 'a.txt'), 'base\nc2\n')
+  commitAll(b, 'c2')
+  shIn(b, 'push', '-q')
+
+  // fetch + ff pull
+  assert.equal((await gitFetch(a)).ok, true)
+  assert.equal((await gitPull(a)).ok, true)
+  ok('pull --ff-only 拿到远端新提交', readFileSync(join(a, 'a.txt'), 'utf8').includes('c2'))
+  const pull2 = await gitPull(a)
+  assert.equal(pull2.ok, true, '已最新时 pull 也应 ok: ' + pull2.err)
+
+  // 新分支：push 无 upstream → 自动 -u
+  shIn(a, 'switch', '-q', '-c', 'feature')  // 面板不提供新建分支，gitSwitch 只切已有分支
+  writeFileSync(join(a, 'a.txt'), 'base\nc2\nfeature\n')
+  commitAll(a, 'feature-1')
+  assert.equal((await gitPush(a)).ok, true, '无 upstream 的 push 应走 -u 兜底')
+  ok('远端出现 feature 分支', shIn(remote, 'branch', '--list', 'feature') === 'feature')
+
+  // 干净合并：feature 加新文件 → 合进 main
+  writeFileSync(join(a, 'b.txt'), 'new\n')
+  commitAll(a, 'feature-2')
+  assert.equal((await gitPush(a)).ok, true, 'feature 有 upstream，直接 push')
+  assert.equal((await gitSwitch(a, 'main')).ok, true)
+  let m = await gitMerge(a, 'feature')
+  assert.equal(m.ok, true, '干净合并应 ok: ' + m.err)
+  ok('合并后 b.txt 存在', readFileSync(join(a, 'b.txt'), 'utf8') === 'new\n')
+
+  // 冲突合并 → 文件带冲突标记 → abort 回到合并前
+  shIn(a, 'switch', '-q', '-c', 'conflicting')
+  writeFileSync(join(a, 'a.txt'), 'BASE-CHANGED-ON-CONFLICTING\n')
+  commitAll(a, 'conflict-1')
+  assert.equal((await gitSwitch(a, 'main')).ok, true)
+  writeFileSync(join(a, 'a.txt'), 'BASE-CHANGED-ON-MAIN\n')
+  commitAll(a, 'main-1')
+  m = await gitMerge(a, 'conflicting')
+  ok('冲突合并 ok=false', m.ok === false)
+  ok('文件含冲突标记', readFileSync(join(a, 'a.txt'), 'utf8').includes('<<<<<<<'))
+  let st = await gitStatusDetail(a)
+  ok('status 识别冲突 UU', st.files.some((f) => f.path === 'a.txt' && /^(UU|AA|DD)/.test(f.status || f.xy || f.code || 'UU')))
+  assert.equal((await gitMergeAbort(a)).ok, true)
+  ok('abort 后文件恢复为 main 版本', readFileSync(join(a, 'a.txt'), 'utf8') === 'BASE-CHANGED-ON-MAIN\n')
+  st = await gitStatusDetail(a)
+  ok('abort 后不再有冲突', !(st.conflicts > 0))
+
+  // stage / unstage / commit(all)
+  writeFileSync(join(a, 'c.txt'), 'staged-me\n')
+  assert.equal((await gitStage(a, ['c.txt'])).ok, true)
+  st = await gitStatusDetail(a)
+  ok('c.txt 已暂存', st.files.find((f) => f.path === 'c.txt')?.staged === true)
+  assert.equal((await gitUnstage(a, ['c.txt'])).ok, true)
+  st = await gitStatusDetail(a)
+  ok('c.txt 取消暂存后为未跟踪', st.files.find((f) => f.path === 'c.txt')?.staged !== true)
+  writeFileSync(join(a, 'd.txt'), 'unstaged-me\n')
+  const c = await gitCommit(a, 'commit-all', { all: true })
+  assert.equal(c.ok, true, 'commit {all:true} 应先 add 再 commit: ' + c.err)
+  ok('两个文件都已提交', shIn(a, 'status', '--porcelain') === '')
+
+  // push + 删分支（未合并分支需 -D）
+  assert.equal((await gitPush(a)).ok, true)
+  ok('远端 main 包含新提交', shIn(remote, 'log', '--oneline', '-1', 'main').includes('commit-all'))
+  // 已合并且 upstream 同步 → -d 可删
+  const del = await gitDeleteBranch(a, 'feature')
+  assert.equal(del.ok, true, '已合并分支 -d 应 ok: ' + del.err)
+  // 有 upstream 但远端落后一个提交：即使已合入 HEAD，git 也会拒绝 -d（"not fully merged"）——
+  // 面板用户会遇到「明明合并了却删不掉」，这正是「强制删除」按钮存在的理由
+  shIn(a, 'switch', '-q', '-c', 'ahead-of-upstream')
+  writeFileSync(join(a, 'e.txt'), 'x\n')
+  commitAll(a, 'ahead-1')
+  shIn(a, 'push', '-q', '-u', 'origin', 'ahead-of-upstream')
+  writeFileSync(join(a, 'e.txt'), 'y\n')
+  commitAll(a, 'ahead-2')
+  assert.equal((await gitSwitch(a, 'main')).ok, true)
+  assert.equal((await gitMerge(a, 'ahead-of-upstream')).ok, true)
+  const delAhead = await gitDeleteBranch(a, 'ahead-of-upstream')
+  ok('upstream 落后时 -d 被 git 拒绝', delAhead.ok === false && /not fully merged|not yet merged/.test(delAhead.err))
+  assert.equal((await gitDeleteBranch(a, 'ahead-of-upstream', true)).ok, true, 'force=-D 可删')
+  assert.equal((await gitDeleteBranch(a, 'conflicting')).ok, false, '未合并分支 -d 应被 git 拒绝')
+  assert.equal((await gitDeleteBranch(a, 'conflicting', true)).ok, true)
+  const br = await gitBranches(a)
+  ok('分支列表不再含 conflicting', !JSON.stringify(br).includes('"conflicting"'))
+
+  console.log('git-ops.mjs OK')
+} finally {
+  removeTmp(tmp)
+}

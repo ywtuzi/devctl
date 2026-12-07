@@ -7,6 +7,14 @@
 
 ### Added
 
+- `dsh-plugin/client-logic.js`：面板「决定显示什么」的纯逻辑（分组 / 时长 / 任务文案 / 搜索匹配 /
+  上次打包）抽成 ESM，`test/logic.mjs` 直接单测；DSH 不打包插件 client.js 且 factory 的 `require`
+  不解析相对路径，所以用 `npm run client:sync` 内联进 `client.js` 的标记块，CI 用 `client:check` 防漂移。
+- `test/git-ops.mjs`：git 写操作端到端（临时裸仓 + clone）：fetch / ff pull / 干净与冲突 merge /
+  abort / stage / unstage / commit(all) / push（含无 upstream 的 `-u` 兜底）/ 删分支，并钉住
+  「upstream 落后时 `-d` 被 git 拒绝」这一面板用户会撞到的语义。
+- `test/update-branch.mjs` 纳入 `npm test`；CI 矩阵加 `macos-latest`。
+
 - `/config` 诊断端点新增 `base`（宿主工作目录）与 `rootSource`（`config` / `config-file` / `workspace` /
   `core-workspace` / `cwd`），排查「根算错」时能直接看出是哪一级推出的。
 - `npm run check:syntax`：`node --check` 跑全部会被发布或加载的 JS（含不被任何测试 import 的

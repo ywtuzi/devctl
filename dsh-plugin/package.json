@@ -19,7 +19,8 @@
     "icon.svg"
   ],
   "scripts": {
-    "test": "node test/boundary.mjs && node test/resolve.mjs && node test/http.mjs"
+    "test": "node test/boundary.mjs && node test/resolve.mjs && node test/logic.mjs && node test/http.mjs",
+    "client:sync": "node ../scripts/sync-client-logic.mjs"
   },
   "peerDependencies": {
     "@ywtuzi/devctl": "^0.4.0"

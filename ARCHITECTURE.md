@@ -189,7 +189,8 @@ Maven 默认 Windows GBK、POSIX UTF-8，可由 `toolchain.mavenEncoding` 覆盖
 | `src/ui.js` | 表格与颜色（CLI 展示层，不属于公开 API） |
 | `dsh-plugin/core.js` | 插件侧：定位并加载核心 `src/api.js` |
 | `dsh-plugin/index.js` | 插件侧：HTTP 路由 + 宿主适配 + 缓存/并发 |
-| `dsh-plugin/client.js` | 插件侧：面板 UI（DSH `__ModuleLoader__` 格式） |
+| `dsh-plugin/client.js` | 插件侧：面板 UI（DSH `__ModuleLoader__` 格式）；顶部逻辑块由 `scripts/sync-client-logic.mjs` 生成 |
+| `dsh-plugin/client-logic.js` | 面板纯逻辑（ESM，可被 node 测试），内联到 `client.js` |
 
 ## 扩展点
 

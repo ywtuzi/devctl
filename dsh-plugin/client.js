@@ -13,6 +13,137 @@ window.__ModuleLoader__.load({
     const h = React.createElement
     const { useState, useEffect, useCallback, useRef } = React
 
+    /* __DEVCTL_LOGIC_BEGIN__ */
+    // 以下块由 scripts/sync-client-logic.mjs 从 client-logic.js 生成，不要手改；npm run client:sync 更新
+    const L = (() => {
+    // ANSI 转义序列（颜色/光标移动）：日志入口处 strip，渲染期零处理
+    const ANSI_RE = /\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g
+    function stripAnsi(s) {
+      return s ? s.replace(ANSI_RE, '') : s
+    }
+
+    // 项目分组：探测器给的 kind/type 决定，不从名字猜
+    function groupOf(p) {
+      if (p.kind === 'mixed') return 'fullstack'
+      if (p.kind === 'maven') return 'backend'
+      const t = p.type
+      if (t === 'vue-cli' || t === 'vite' || t === 'uni-app' || t === 'vuepress') return 'frontend'
+      return 'tool'
+    }
+    const GROUPS = ['frontend', 'backend', 'fullstack', 'tool']
+
+    // uni-app 平台的任务分组展示顺序；探测器没给的 platform 排在最后
+    const PLATFORM_ORDER = ['h5', 'mp-weixin', 'mp-alipay', 'mp-baidu', 'mp-qq', 'mp-toutiao', 'mp-lark', 'mp-kuaishou', 'mp-jd', 'mp-xhs', 'mp-harmony', 'quickapp-webview', 'custom']
+
+    // 「上次打包」徽标只认产出产物的任务：清理/测试/依赖树/发布/安装都不算打包
+    const NOT_A_PACKAGE = new Set(['install', 'test', 'clean', 'deps', 'deploy'])
+
+    /** 任务名去命名空间：`package:dev` → `dev` */
+    function bareName(name) {
+      return String(name).split(':').pop()
+    }
+
+    /** 秒数 → `90s` / `12m5s`（只给面板上的短时长用） */
+    function fmt(s) {
+      return s >= 60 ? `${Math.floor(s / 60)}m${s % 60}s` : `${s}s`
+    }
+
+    /** 已运行时长；now 可注入便于测试 */
+    function elapsedOf(startedAt, now = Date.now()) {
+      const ms = now - Date.parse(startedAt)
+      // 坏时间戳（手工改过的记录 / 时区异常）不能在面板上显示成 NaNs
+      if (!Number.isFinite(ms)) return fmt(0)
+      return fmt(Math.max(0, Math.round(ms / 1000)))
+    }
+
+    /** upstream `origin/feature/x` → 远端名；没有 upstream 时默认 origin */
+    function remoteOf(b) {
+      return b && b.upstream ? b.upstream.split('/')[0] : 'origin'
+    }
+
+    /** 搜索框匹配：id / type / 任务名 / 平台，大小写不敏感 */
+    function matchesQuery(p, query) {
+      const q = String(query || '').trim().toLowerCase()
+      if (!q) return true
+      const hay = `${p.id} ${p.type} ${(p.tasks || []).map((x) => `${x.name} ${x.platform || ''}`).join(' ')}`.toLowerCase()
+      return hay.includes(q)
+    }
+
+    /** 每个项目最近一次「真正的打包」记录（需要 taskDefOf 判断任务 kind） */
+    function lastBuildByProject(recent, taskDefOf) {
+      const lastBuild = {}
+      for (const r of recent || []) {
+        if (lastBuild[r.projectId]) continue
+        if (NOT_A_PACKAGE.has(bareName(r.task))) continue
+        const def = taskDefOf(r.projectId, r.task)
+        if (def && def.kind === 'build') lastBuild[r.projectId] = r
+      }
+      return lastBuild
+    }
+
+    /**
+     * 任务按平台分组。只看探测器给的 platform 字段，不从任务名里的冒号去猜——
+     * 否则 package:dev 这类自定义任务名会被当成一个叫 dev 的平台。
+     */
+    function taskGroups(tasks) {
+      if (!tasks.some((x) => x.platform)) {
+        return { plain: true, run: tasks.filter((x) => x.kind === 'run'), build: tasks.filter((x) => x.kind === 'build') }
+      }
+      const byPlat = new Map()
+      for (const tk of tasks) {
+        const plat = tk.platform || 'other'
+        if (!byPlat.has(plat)) byPlat.set(plat, [])
+        byPlat.get(plat).push(tk)
+      }
+      const order = [...PLATFORM_ORDER.filter((p) => byPlat.has(p)), ...[...byPlat.keys()].filter((p) => !PLATFORM_ORDER.includes(p))]
+      return { plain: false, platforms: order.map((p) => ({ plat: p, tasks: byPlat.get(p) })) }
+    }
+
+    /** 任务名 → 展示用动词（发布 / 清理 / 测试 …）；t 是翻译函数，缺文案时退回 label / name */
+    function verbOf(tk, t) {
+      const key = `task.${bareName(tk.name)}`
+      const v = t(key)
+      return v === key ? tk.label || tk.name : v
+    }
+
+    /**
+     * 任务展示文案：探测器只给结构化事实（name/kind/platform/detail），翻译在这里做。
+     * t(key) 查不到时原样返回 key（面板 i18n 的约定）。
+     */
+    function taskText(tk, t) {
+      if (tk.platform) {
+        const key = `platform.${tk.platform}`
+        const translated = t(key)
+        const plat = translated === key ? tk.platform : translated
+        const isBuild = (tk.action || (tk.kind === 'build' ? 'build' : 'dev')) === 'build'
+        return `${plat} · ${isBuild ? t('build') : t('run')}`
+      }
+      const nameKey = `task.${bareName(tk.name)}`
+      const byName = t(nameKey)
+      const base = byName === nameKey ? null : byName
+      if (base) return tk.detail ? `${base} (${tk.detail})` : base
+      if (tk.detail) return `${t(tk.kind === 'build' ? 'build' : 'run')} (${tk.detail})`
+      if (tk.label && tk.label !== tk.name) return tk.label
+      return tk.name
+    }
+      return { ANSI_RE, GROUPS, PLATFORM_ORDER, NOT_A_PACKAGE, stripAnsi, groupOf, bareName, fmt, elapsedOf, remoteOf, matchesQuery, lastBuildByProject, taskGroups, verbOf, taskText }
+    })()
+/* __DEVCTL_LOGIC_END__ */
+    // 面板纯逻辑（分组 / 时长 / 任务文案 / 搜索匹配 …）来自 client-logic.js，见上方生成块
+    const {
+      stripAnsi,
+      groupOf,
+      GROUPS,
+      fmt,
+      elapsedOf,
+      remoteOf,
+      matchesQuery,
+      lastBuildByProject,
+      taskGroups,
+      taskText,
+      verbOf,
+    } = L
+
     // 文件类型图标：直接引用内置 dsh-client-ui-primitives（工作区文件面板同款）。
     // 模块表缺失时静默回退到字符标记（+ ~ - → ? ⚠），插件照常工作
     let FileTypeIcon = null
@@ -29,10 +160,6 @@ window.__ModuleLoader__.load({
       FileTypeIcon && classifyFileType ? h(FileTypeIcon, { kind: classifyFileType(name), size }) : null
 
     const API = '/devctl-api'
-    // ANSI 转义序列（颜色/光标移动）：日志入口处 strip，渲染期零处理
-    const ANSI_RE = /\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g
-    const stripAnsi = (s) => (s ? s.replace(ANSI_RE, '') : s)
-
     let sessionReady = false
     async function ensureSession() {
       if (sessionReady) return
@@ -79,18 +206,6 @@ window.__ModuleLoader__.load({
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify(body),
       })
-
-    const groupOf = (p) => {
-      if (p.kind === 'mixed') return 'fullstack'
-      if (p.kind === 'maven') return 'backend'
-      const t = p.type
-      if (t === 'vue-cli' || t === 'vite' || t === 'uni-app' || t === 'vuepress') return 'frontend'
-      return 'tool'
-    }
-    const GROUPS = ['frontend', 'backend', 'fullstack', 'tool']
-
-    const PLATFORM_ORDER = ['h5', 'mp-weixin', 'mp-alipay', 'mp-baidu', 'mp-qq', 'mp-toutiao', 'mp-lark', 'mp-kuaishou', 'mp-jd', 'mp-xhs', 'mp-harmony', 'quickapp-webview', 'custom']
-    const fmt = (s) => (s >= 60 ? `${Math.floor(s / 60)}m${s % 60}s` : `${s}s`)
 
     // chip 的外观直接复用行内按钮的 styles.btn（细边框 + 6px 圆角），
     // 这里只补 :hover / :disabled / 选中态——伪类没法写进内联样式。
@@ -719,13 +834,6 @@ window.__ModuleLoader__.load({
             }
           }
 
-          // 任务名 → 展示用动词（发布 / 清理 / 测试 …），不依赖后文定义的 taskText
-          const verbOf = (tk) => {
-            const key = `task.${bareName(tk.name)}`
-            const v = t(key)
-            return v === key ? tk.label || tk.name : v
-          }
-
           const executeConfirmed = async () => {
             const cur = confirm
             if (!cur || !cur.plan) return
@@ -744,7 +852,7 @@ window.__ModuleLoader__.load({
               const scope = [cur.profile ? `-P ${cur.profile}` : null, cur.module ? `-pl ${cur.module}` : null]
                 .filter(Boolean)
                 .join(' ')
-              return `${project.id} · ${verbOf(task)}${scope ? ` (${scope})` : ''} 已开始`
+              return `${project.id} · ${verbOf(task, t)}${scope ? ` (${scope})` : ''} 已开始`
             })
           }
 
@@ -793,24 +901,9 @@ window.__ModuleLoader__.load({
             buildingByProject[b.projectId].push(b)
           }
 
-          // 「上次打包」徽标只认产出产物的任务：清理/测试/依赖树/发布/安装都不算打包
-          const NOT_A_PACKAGE = new Set(['install', 'test', 'clean', 'deps', 'deploy'])
-          const bareName = (name) => String(name).split(':').pop()
-          const lastBuild = {}
-          for (const r of recent) {
-            if (lastBuild[r.projectId]) continue
-            if (NOT_A_PACKAGE.has(bareName(r.task))) continue
-            const def = taskDefOf(r.projectId, r.task)
-            if (def && def.kind === 'build') lastBuild[r.projectId] = r
-          }
-
-          const elapsedOf = (startedAt) =>
-            fmt(Math.max(0, Math.round((Date.now() - Date.parse(startedAt)) / 1000)))
-
-          const q = query.trim().toLowerCase()
-          const visible = q
-            ? projects.filter((p) => `${p.id} ${p.type} ${(p.tasks || []).map((x) => `${x.name} ${x.platform || ''}`).join(' ')}`.toLowerCase().includes(q))
-            : projects
+          // 「上次打包」徽标：每个项目最近一次真正产出产物的构建（逻辑见 client-logic.js）
+          const lastBuild = lastBuildByProject(recent, taskDefOf)
+          const visible = projects.filter((p) => matchesQuery(p, query))
           const grouped = {}
           for (const p of visible) {
             const g = groupOf(p)
@@ -1170,7 +1263,6 @@ window.__ModuleLoader__.load({
 
           // git 写操作：先预演拿命令，弹确认卡（与 run/build 同款交互）。
           // op 'update' 时 remote 由分支 upstream 推出（面板已有数据，服务端预演零 spawn）
-          const remoteOf = (b) => (b && b.upstream ? b.upstream.split('/')[0] : 'origin')
 
           // 展开/收起分支提交记录：首次展开才请求（1 次 spawn，服务端 5min 缓存兜底）
           const toggleBranchLog = (id, section, branch) => {
@@ -2096,7 +2188,7 @@ window.__ModuleLoader__.load({
               }, isRelease ? t('confirmReleaseHint') : t('confirmHint')),
               kv(t('project'), project.id),
               kv(t('version'), plan ? plan.version : null),
-              kv(t('task'), `${taskText(task)}  (${task.name})`),
+              kv(t('task'), `${taskText(task, t)}  (${task.name})`),
               planLoading && !plan
                 ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 6, marginTop: 10 } },
                     h('div', { className: 'devctl-skel', style: { ...styles.skelBar, width: "70%" } }),
@@ -2225,41 +2317,6 @@ window.__ModuleLoader__.load({
             )
           }
 
-          const taskGroups = (tasks) => {
-            // 平台分组只看探测器给的 platform 字段。不要从任务名里的冒号去猜——
-            // 否则 package:dev 这类自定义任务名会被当成一个叫 dev 的平台。
-            if (!tasks.some((x) => x.platform)) {
-              return { plain: true, run: tasks.filter((x) => x.kind === 'run'), build: tasks.filter((x) => x.kind === 'build') }
-            }
-            const byPlat = new Map()
-            for (const tk of tasks) {
-              const plat = tk.platform || 'other'
-              if (!byPlat.has(plat)) byPlat.set(plat, [])
-              byPlat.get(plat).push(tk)
-            }
-            const order = [...PLATFORM_ORDER.filter((p) => byPlat.has(p)), ...[...byPlat.keys()].filter((p) => !PLATFORM_ORDER.includes(p))]
-            return { plain: false, platforms: order.map((p) => ({ plat: p, tasks: byPlat.get(p) })) }
-          }
-
-          // 任务展示文案：探测器只给结构化事实（name/kind/platform/detail），翻译在这里做
-          const taskText = (tk) => {
-            if (tk.platform) {
-              const key = `platform.${tk.platform}`
-              const translated = t(key)
-              const plat = translated === key ? tk.platform : translated
-              const isBuild = (tk.action || (tk.kind === 'build' ? 'build' : 'dev')) === 'build'
-              return `${plat} · ${isBuild ? t('build') : t('run')}`
-            }
-            // 按任务名查文案：run / debug / build / install / test / deploy …
-            // （debug 的 kind 也是 run，只看 kind 会和 run 撞成同一个名字）
-            const nameKey = `task.${String(tk.name).split(':').pop()}`
-            const byName = t(nameKey)
-            const base = byName === nameKey ? null : byName
-            if (base) return tk.detail ? `${base} (${tk.detail})` : base
-            if (tk.detail) return `${t(tk.kind === 'build' ? 'build' : 'run')} (${tk.detail})`
-            if (tk.label && tk.label !== tk.name) return tk.label
-            return tk.name
-          }
 
           const chip = (p, tk, kind) =>
             h('button', {
@@ -2269,7 +2326,7 @@ window.__ModuleLoader__.load({
               disabled: busy === p.id,
               title: [tk.name, tk.note].filter(Boolean).join('\n'),
               onClick: () => requestAction(p, tk, kind),
-            }, taskText(tk))
+            }, taskText(tk, t))
 
           const rows = []
 
