@@ -39,8 +39,8 @@
    （人 / agent）            （宿主进程内 import src/api.js）
         └─────────┬──────────────┘
                   ▼
-            runner.js  Runner
-   工具链解析 / spawn / 解码 / 日志 / 端口 / pid
+            runner.js  Runner（门面，re-export）
+            start-run / build / stop / state / exec-spec / build-lock / process
                   ▼
         .devctl/runs/*.json   .devctl/logs/*.log
 ```
@@ -175,9 +175,16 @@ Maven 默认 Windows GBK、POSIX UTF-8，可由 `toolchain.mavenEncoding` 覆盖
 | `src/scan.js` | 目录遍历、override 合并、端口冲突检测、wire 序列化 |
 | `src/plan.js` | 预演：算命令不执行 |
 | `src/toolchain.js` | nvm 版本发现、Java/Maven 定位、子进程 env 组装 |
-| `src/runner.js` | 命令规格、spawn、解码、日志、运行记录、锁、GC、停止 |
+| `src/runner.js` | 门面：re-export 下列模块，公开导出集合与路径不变 |
+| `src/process.js` | 进程存活、启动指纹（防 PID 复用）、进程树收尸 |
+| `src/state.js` | `.devctl/` 布局、运行记录原子读写、自愈、housekeep/repair/gc、日志读取、运行态快照 |
+| `src/exec-spec.js` | 命令规格（npm / maven / 自定义）、端口选择、输出解码 |
+| `src/build-lock.js` | 跨进程构建锁（获取 / 释放 / 接管 / 清扫） |
+| `src/start-run.js` | 启动长驻任务（spec 经 stdin 交给 daemon） |
+| `src/build.js` | 构建阻塞执行与错误提炼 |
+| `src/stop.js` | 停止实例（校验指纹 → kill 树 → 等待退出） |
 | `src/git.js` | git 集成：零 spawn 分支直读 / 按需快照 / 操作表与预演 |
-| `src/daemon.js` | 独立 daemon 入口，加载 stdin/file spec 并调用 `daemon-main.main()` |
+| `src/daemon.js` | 独立 daemon 入口，经 stdin 加载 spec 并调用 `daemon-main.main()` |
 | `src/ports.js` | 端口占用探测（connect 优先）+ Windows netstat / POSIX lsof/ss 占用者诊断 |
 | `src/ui.js` | 表格与颜色（CLI 展示层，不属于公开 API） |
 | `dsh-plugin/core.js` | 插件侧：定位并加载核心 `src/api.js` |
