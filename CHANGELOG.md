@@ -3,6 +3,24 @@
 本仓有两个独立发版的项目：核心 `devctl` 与 DSH 面板插件 `dsh-devctl-panel`。
 版本号互不同步：插件只承诺核心的 `API_VERSION`（见 `src/api.js`）。
 
+## Unreleased
+
+### Added
+
+- `/config` 诊断端点新增 `base`（宿主工作目录）与 `rootSource`（`config` / `config-file` / `workspace` /
+  `core-workspace` / `cwd`），排查「根算错」时能直接看出是哪一级推出的。
+- `npm run check:syntax`：`node --check` 跑全部会被发布或加载的 JS（含不被任何测试 import 的
+  `dsh-plugin/client.js`），CI 第一步执行。
+- tag 工作流自动创建 GitHub Release（Actions 自带 `GITHUB_TOKEN`），附插件 bundle zip 与 release notes；
+  不再需要维护者本机登录 gh / API。
+
+### Changed
+
+- **Breaking**（对旧 CLI）：daemon 的 spec 只接受 `--stdin`，不再接受 `.spec.json` 文件路径
+  （spec 含完整子进程环境，落盘即泄露面）。历史残留仍由 gc / `doctor --fix` 清理。
+- `src/runner.js` 按职责拆为 `process` / `state` / `exec-spec` / `build-lock` / `start-run` / `build` / `stop`
+  七个模块；`runner.js` 只做 re-export，公开导出集合与路径不变。
+
 ## devctl 0.4.0 — 2026-12-07
 
 ### Added

@@ -34,6 +34,9 @@ jobs:
         with:
           node-version: 22
 
+      - name: Syntax check
+        run: npm run check:syntax
+
       - name: Core tests
         run: npm test
 
@@ -58,6 +61,8 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/')
     needs: test
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - name: Checkout
         uses: actions/checkout@v5
@@ -89,3 +94,18 @@ jobs:
           name: release-notes-${{ github.ref_name }}
           path: release-notes.md
           if-no-files-found: error
+
+      # Actions 自带 GITHUB_TOKEN，建 Release 不需要维护者本机登录 gh / API。
+      # 同一提交的两个 tag（devctl-vX / dsh-devctl-panel-vY）各建一个 Release，notes 相同。
+      - name: Package plugin bundle
+        run: |
+          cd dist && zip -qr "../dsh-devctl-panel-${{ github.ref_name }}.zip" dsh-plugin && cd ..
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${{ github.ref_name }}" \
+            --title "${{ github.ref_name }}" \
+            --notes-file release-notes.md \
+            --verify-tag \
+            "dsh-devctl-panel-${{ github.ref_name }}.zip"

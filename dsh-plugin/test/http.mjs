@@ -196,6 +196,14 @@ try {
   r = await request('/git-diff?id=web&path=../outside.txt', { headers: { cookie } })
   assert.equal(r.status, 400)
 
+  // 5b) /config 诊断字段：宿主工作目录 + root 来源必须可见（排查"根算错"时靠它定位是哪一级推出的）
+  r = await request('/config', { headers: { cookie } })
+  assert.equal(r.status, 200)
+  assert.equal(r.data.base, root.replace(/\\/g, '/'), '/config 应回显宿主工作目录 base')
+  assert.equal(r.data.rootSource, 'config', '本测试 apply 时显式传了 root → 来源应为 config')
+  assert.equal(r.data.root, root.replace(/\\/g, '/'))
+  assert.equal(r.data.coreError, null)
+
   // 6) 工作区根推导：强标记 devctl.config.json 优先；核心签出里陈旧的 .devctl 不能让核心目录自己成为根
   {
     const ws = makeTmp('devctl-wsroot-')

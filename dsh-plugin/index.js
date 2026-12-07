@@ -182,14 +182,32 @@ export function apply(ctx, config) {
     }
     // 工作区根：显式配置 > 从 DSH 工作目录向上找配置 > 核心签出所在工作区 > 工作目录
     // 从核心签出推导时跳过核心目录自身的 .devctl（见 core.js findWorkspaceRoot 的说明）。
+    // rootSource 记录 root 是从哪一级推出来的，/config 诊断时能一眼看出"根算错"发生在哪一步：
+    //   config        插件配置显式指定
+    //   config-file   从宿主工作目录向上找到 devctl.config.json（核心 findRoot）
+    //   workspace      从宿主工作目录向上找到 .devctl 标记
+    //   core-workspace 从核心签出所在工作区推导
+    //   cwd            以上都没有，退回宿主工作目录
     let root = base
+    let rootSource = 'cwd'
     if (cfg.root) {
       root = String(cfg.root).replace(/\\/g, '/')
+      rootSource = 'config'
     } else if (api) {
+      const fromBase = api.findRoot(base)
       const coreRoot = target.dir ? findWorkspaceRoot(target.dir, { weakFrom: dirname(target.dir) }) : null
-      root = api.findRoot(base) || findWorkspaceRoot(base) || coreRoot || base
+      if (fromBase) {
+        root = fromBase
+        rootSource = 'config-file'
+      } else if (findWorkspaceRoot(base)) {
+        root = findWorkspaceRoot(base)
+        rootSource = 'workspace'
+      } else if (coreRoot) {
+        root = coreRoot
+        rootSource = 'core-workspace'
+      }
     }
-    return { base, root, coreDir: target.dir, coreSource: target.source, cli: target.cli, tried: target.tried, api, coreError }
+    return { base, root, rootSource, coreDir: target.dir, coreSource: target.source, cli: target.cli, tried: target.tried, api, coreError }
   }
 
   /* ---------------- 缓存（全部按 root 隔离，避免多个工作区串味） ---------------- */
@@ -337,12 +355,14 @@ export function apply(ctx, config) {
     } catch (e) {
       return send(res, 500, { error: String((e && e.message) || e) })
     }
-    const { root, coreDir, coreSource, cli, tried, api, coreError } = targets
+    const { root, rootSource, coreDir, coreSource, cli, tried, api, coreError } = targets
 
     // /config 是诊断端点：即使核心没找到也返回 200，面板/人工排查时能直接看到找过哪些位置
     if (action === 'config' && method === 'GET') {
       return send(res, 200, {
+        base: targets.base,
         root,
+        rootSource,
         cli: cli || null,
         core: coreDir || null,
         coreSource: coreSource || null,
