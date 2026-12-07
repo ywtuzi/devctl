@@ -28,7 +28,7 @@ DeepSeek Harness（DSH）的悬浮面板插件，是 [devctl](../README.md) 的 
 `src/api.js`（`API_VERSION` 版本化）。仓库里也**不带核心源码副本**——
 `scripts/build-plugin-bundle.mjs` 在发布时才把核心复制进 `vendor/`。
 
-> 当前插件 `2.1.1`；核心 `@ywtuzi/devctl 0.4.0`
+> 当前插件 `2.2.0`；核心 `@ywtuzi/devctl 0.5.0`
 > **尚未发布到 npm**。因此当前优先使用方式 1（同仓 link）或方式 3（bundle）。
 
 `dsh-plugin/test/boundary.mjs` 会检查这条边界：插件只能 `import './core.js'` 与

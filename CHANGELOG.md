@@ -3,24 +3,18 @@
 本仓有两个独立发版的项目：核心 `devctl` 与 DSH 面板插件 `dsh-devctl-panel`。
 版本号互不同步：插件只承诺核心的 `API_VERSION`（见 `src/api.js`）。
 
-## Unreleased
+## devctl 0.5.0 — 2026-12-07
 
 ### Added
 
-- `dsh-plugin/client-logic.js`：面板「决定显示什么」的纯逻辑（分组 / 时长 / 任务文案 / 搜索匹配 /
-  上次打包）抽成 ESM，`test/logic.mjs` 直接单测；DSH 不打包插件 client.js 且 factory 的 `require`
-  不解析相对路径，所以用 `npm run client:sync` 内联进 `client.js` 的标记块，CI 用 `client:check` 防漂移。
-- `test/git-ops.mjs`：git 写操作端到端（临时裸仓 + clone）：fetch / ff pull / 干净与冲突 merge /
-  abort / stage / unstage / commit(all) / push（含无 upstream 的 `-u` 兜底）/ 删分支，并钉住
-  「upstream 落后时 `-d` 被 git 拒绝」这一面板用户会撞到的语义。
-- `test/update-branch.mjs` 纳入 `npm test`；CI 矩阵加 `macos-latest`。
-
-- `/config` 诊断端点新增 `base`（宿主工作目录）与 `rootSource`（`config` / `config-file` / `workspace` /
-  `core-workspace` / `cwd`），排查「根算错」时能直接看出是哪一级推出的。
 - `npm run check:syntax`：`node --check` 跑全部会被发布或加载的 JS（含不被任何测试 import 的
   `dsh-plugin/client.js`），CI 第一步执行。
 - tag 工作流自动创建 GitHub Release（Actions 自带 `GITHUB_TOKEN`），附插件 bundle zip 与 release notes；
   不再需要维护者本机登录 gh / API。
+- `test/git-ops.mjs`：git 写操作端到端（临时裸仓 + clone）：fetch / ff pull / 干净与冲突 merge /
+  abort / stage / unstage / commit(all) / push（含无 upstream 的 `-u` 兜底）/ 删分支，并钉住
+  「upstream 落后时 `-d` 被 git 拒绝」这一面板用户会撞到的语义。
+- `test/update-branch.mjs` 纳入 `npm test`；CI 矩阵加 `macos-latest`。
 
 ### Changed
 
@@ -29,6 +23,19 @@
 - `src/runner.js` 按职责拆为 `process` / `state` / `exec-spec` / `build-lock` / `start-run` / `build` / `stop`
   七个模块；`runner.js` 只做 re-export，公开导出集合与路径不变。
 
+## dsh-devctl-panel 2.2.0 — 2026-12-07
+
+### Added
+
+- `/config` 诊断端点新增 `base`（宿主工作目录）与 `rootSource`（`config` / `config-file` / `workspace` /
+  `core-workspace` / `cwd`），排查「根算错」时能直接看出是哪一级推出的。
+- `client-logic.js`：面板「决定显示什么」的纯逻辑（分组 / 时长 / 任务文案 / 搜索匹配 / 上次打包）
+  抽成 ESM，`test/logic.mjs` 直接单测；DSH 不打包插件 client.js 且 factory 的 `require` 不解析相对路径，
+  所以用 `npm run client:sync` 内联进 `client.js` 的标记块，CI 用 `client:check` 防漂移。
+
+### Fixed
+
+- 已运行时长在 `startedAt` 损坏时不再显示 `NaNs`。
 ## devctl 0.4.0 — 2026-12-07
 
 ### Added
