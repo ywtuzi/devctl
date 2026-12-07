@@ -56,6 +56,7 @@
   "scripts": {
     "devctl": "node bin/devctl.js",
     "test": "node test/run-all.mjs",
+    "check:syntax": "node scripts/check-syntax.mjs",
     "test:args": "node test/args.mjs",
     "test:errors": "node test/errors.mjs",
     "test:util": "node test/util.mjs",

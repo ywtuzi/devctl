@@ -69,7 +69,8 @@ git diff --check
 ## 认证与操作边界
 
 - SSH Git 操作可用：`git push`、tag、fetch 均不需要网页登录。
-- GitHub CLI / REST API 未登录，因此不能通过 API 自动创建 PR 或 GitHub Release。
+- 本机 GitHub CLI / REST API 未登录，因此不能在本机通过 API 创建 PR；GitHub Release 由 tag 工作流用
+  Actions 自带的 `GITHUB_TOKEN` 自动创建（附插件 bundle zip 与 release notes），不需要本机登录。
 - npm 未登录且没有 npm 账号，因此不能执行正式 `npm publish`。
 - 不能为了发版修改或重推已有 tag。
 
