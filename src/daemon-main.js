@@ -111,16 +111,18 @@ export async function main(spec, deps = {}) {
     child.on('error', (err) => {
       const prev = currentStatus()
       writeRec(spec.root, spec.runId, {
-        status: prev === 'stopped' ? 'stopped' : 'failed',
+        status: prev === 'stopped' || prev === 'stale' ? prev : 'failed',
         error: err.message,
         endedAt: new Date().toISOString(),
       })
       finish(0)
     })
     child.on('close', (code) => {
+      // stopped / stale 都是 stop 写下的终态（显式停止 / 身份无法校验被拒绝），收尾不能覆盖；
+      // 否则一条被拒绝停止的 stale 记录会在子进程退出后被改写成 failed，看起来像真的失败过
       const prev = currentStatus()
       writeRec(spec.root, spec.runId, {
-        status: prev === 'stopped' ? 'stopped' : code === 0 ? 'exited' : 'failed',
+        status: prev === 'stopped' || prev === 'stale' ? prev : code === 0 ? 'exited' : 'failed',
         exitCode: code,
         endedAt: new Date().toISOString(),
       })

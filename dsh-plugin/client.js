@@ -107,6 +107,33 @@ window.__ModuleLoader__.load({
     }
 
     /**
+     * 解析 POST /stop 的返回（服务端原样透传 CLI 的 results，拒绝时同样是 HTTP 200）。
+     * CLI 因进程身份无法校验而拒绝停止是安全行为，但面板不能把 200 当成「已停止」：
+     * 有 stopped === false → ok=false，带原因和手动处理提示；有 stopWarning → ok=true 但要附带警告。
+     * @param {unknown} results 服务端 { results } 里的数组
+     * @param {{platform?: string}} [opts] 'win32' 给 taskkill 提示，其它给 kill 提示
+     */
+    function stopOutcome(results, { platform = '' } = {}) {
+      const list = Array.isArray(results) ? results.filter(Boolean) : []
+      if (!list.length) return { ok: false, message: 'stop 没有返回任何结果' }
+      const refused = list.filter((r) => r.stopped === false)
+      if (refused.length) {
+        const first = refused[0]
+        const reason = String(first.reason || first.error || 'CLI 拒绝停止')
+        const pid = first.pid
+        let hint = ''
+        if (pid && /拒绝停止|无法确认归属|已被复用/.test(reason)) {
+          hint = platform === 'win32'
+            ? `；进程可能仍在运行，确认无误后手动结束：taskkill /PID ${pid} /T /F`
+            : `；进程可能仍在运行，确认无误后手动结束：kill -9 ${pid}`
+        }
+        return { ok: false, message: `${reason}${hint}`, refused }
+      }
+      const warned = list.filter((r) => r.stopWarning)
+      return { ok: true, warning: warned.map((r) => r.stopWarning).join('；') || '' }
+    }
+
+    /**
      * 任务展示文案：探测器只给结构化事实（name/kind/platform/detail），翻译在这里做。
      * t(key) 查不到时原样返回 key（面板 i18n 的约定）。
      */
@@ -126,7 +153,7 @@ window.__ModuleLoader__.load({
       if (tk.label && tk.label !== tk.name) return tk.label
       return tk.name
     }
-      return { ANSI_RE, GROUPS, PLATFORM_ORDER, NOT_A_PACKAGE, stripAnsi, groupOf, bareName, fmt, elapsedOf, remoteOf, matchesQuery, lastBuildByProject, taskGroups, verbOf, taskText }
+      return { ANSI_RE, GROUPS, PLATFORM_ORDER, NOT_A_PACKAGE, stripAnsi, groupOf, bareName, fmt, elapsedOf, remoteOf, matchesQuery, lastBuildByProject, taskGroups, verbOf, stopOutcome, taskText }
     })()
 /* __DEVCTL_LOGIC_END__ */
     // 面板纯逻辑（分组 / 时长 / 任务文案 / 搜索匹配 …）来自 client-logic.js，见上方生成块
@@ -142,6 +169,7 @@ window.__ModuleLoader__.load({
       taskGroups,
       taskText,
       verbOf,
+      stopOutcome,
     } = L
 
     // 文件类型图标：直接引用内置 dsh-client-ui-primitives（工作区文件面板同款）。
@@ -768,6 +796,15 @@ window.__ModuleLoader__.load({
             const el = conBodyRef.current
             if (el && con && con.autoScroll) el.scrollTop = el.scrollHeight
           }, [con && con.text, con && con.autoScroll])
+
+          // 停止：服务端对 CLI 结果原样透传，拒绝（身份无法校验）也是 200，必须看 results
+          const isWin = typeof navigator !== 'undefined' && /Win/i.test(navigator.platform || '')
+          const stopRec = async (rec, okText) => {
+            const r = await post('/stop', { runId: rec.runId })
+            const o = stopOutcome(r && r.results, { platform: isWin ? 'win32' : 'posix' })
+            if (!o.ok) throw new Error(o.message)
+            return o.warning ? `${okText}（${o.warning}）` : okText
+          }
 
           const act = async (label, fn) => {
             setBusy(label)
@@ -2344,10 +2381,7 @@ window.__ModuleLoader__.load({
                   ? h('button', {
                       style: { ...styles.btn, ...styles.btnStop },
                       disabled: busy === rec.runId,
-                      onClick: () => act(rec.runId, async () => {
-                        await post('/stop', { runId: rec.runId })
-                        return `${rec.projectId} 已停止`
-                      }),
+                      onClick: () => act(rec.runId, () => stopRec(rec, `${rec.projectId} 已停止`)),
                     }, t('stop'))
                   : null,
                 rec && rec.url ? h('button', { style: styles.btn, onClick: () => window.open(rec.url, '_blank') }, t('openUrl')) : null,
@@ -2400,10 +2434,7 @@ window.__ModuleLoader__.load({
                   h('button', { style: styles.btn, onClick: () => openConsole(r.runId) }, t('console')),
                   h('button', {
                     style: { ...styles.btn, ...styles.btnStop }, disabled: busy === r.runId,
-                    onClick: () => act(r.runId, async () => {
-                      await post('/stop', { runId: r.runId })
-                      return `${r.projectId} 已停止`
-                    }),
+                    onClick: () => act(r.runId, () => stopRec(r, `${r.projectId} 已停止`)),
                   }, t('stop')))
               )
             }
@@ -2420,10 +2451,7 @@ window.__ModuleLoader__.load({
                   h('button', { style: styles.btn, onClick: () => openConsole(r.runId) }, t('console')),
                   h('button', {
                     style: { ...styles.btn, ...styles.btnStop }, disabled: busy === r.runId,
-                    onClick: () => act(r.runId, async () => {
-                      await post('/stop', { runId: r.runId })
-                      return `${r.projectId} 打包已中止`
-                    }),
+                    onClick: () => act(r.runId, () => stopRec(r, `${r.projectId} 打包已中止`)),
                   }, t('stop')))
               )
             }

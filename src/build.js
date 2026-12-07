@@ -123,11 +123,11 @@ export function buildTask({ root, project, taskName, config, json, onData, timeo
       if (timer) clearTimeout(timer)
       try { closeSync(fd) } catch { /* ignore */ }
       const durationMs = Date.now() - startedAt
-      // 被 devctl stop 显式标记为 stopped 的，不要再用退出码覆盖
+      // 被 devctl stop 标为 stopped / stale（终态）的，不要再用退出码覆盖
       const prev = readRecord(root, runId)
       const status =
-        prev && prev.status === 'stopped'
-          ? 'stopped'
+        prev && (prev.status === 'stopped' || prev.status === 'stale')
+          ? prev.status
           : timedOut
             ? 'timeout'
             : code === 0
