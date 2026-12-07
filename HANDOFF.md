@@ -4,7 +4,7 @@
 >
 > 当前分支：`main`，同步 `origin/main`，工作区应为干净状态。
 >
-> P0 与 P1 已完成，核心 0.4.0 / 插件 2.1.1 的发版提交已合入；合并后在 main 上打 tag。
+> P0 与 P1 已完成，0.5.0 巩固与可验证两个批次已合入；核心 0.5.0 / 插件 2.2.0 发版提交待合并后打 tag。
 
 ## 一眼现状
 
@@ -12,12 +12,13 @@
 - GitHub：<https://github.com/ywtuzi/devctl>
 - 远端：SSH，`git@github.com:ywtuzi/devctl.git`
 - 核心 npm 包名：`@ywtuzi/devctl`
-- 当前 `package.json` 版本：`0.4.0`
-- 插件版本：`dsh-devctl-panel@2.1.1`
+- 当前 `package.json` 版本：`0.5.0`
+- 插件版本：`dsh-devctl-panel@2.2.0`
 - `API_VERSION`：`1`
 - npm registry：**尚未发布**，当前维护者没有 npm 账号
-- 0.4.0 / 2.1.1 收进了 P1 全部改动与三处修复（运行记录读竞争、测试临时目录清理、面板工作区根推导），
-  见 [CHANGELOG.md](CHANGELOG.md)；`Unreleased` 已清空
+- 0.4.0 / 2.1.1 收进 P1 与三处修复；0.5.0 / 2.2.0 收进巩固与可验证批次（诊断字段、CI 自动 Release、
+  daemon 只收 stdin、runner 拆分、client-logic、git 写操作 e2e、macOS CI），见 [CHANGELOG.md](CHANGELOG.md)；
+  `Unreleased` 已清空
 
 ## 已有 tag 与 CI
 

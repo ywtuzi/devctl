@@ -1,12 +1,12 @@
 # 路线图
 
-> 基线：`@ywtuzi/devctl 0.4.0`（API v1）+ `dsh-devctl-panel 2.1.1`（2026-12）。
+> 基线：`@ywtuzi/devctl 0.5.0`（API v1）+ `dsh-devctl-panel 2.2.0`（2026-12）。
 > 两个项目独立发版；插件只承诺核心的 `API_VERSION`。
 
 ## 当前发布状态
 
 - `main` 已包含 P0 硬化与 P1 全部任务；`devctl-v0.3.0` / `dsh-devctl-panel-v2.1.0` tag 已推送，
-  `0.4.0` / `2.1.1` 发版提交待合并后打 tag。
+  `0.4.0` / `2.1.1` tag 已推送。
 - Windows、Ubuntu、main、两个 tag 的 CI 均通过；tag 已产出插件 bundle 与 release notes artifact。
 - `@ywtuzi/devctl` 的 npm publish dry-run 已通过，但当前维护者没有 npm 账号，尚未正式发布。
 - 在 npm 发布前，安装入口是同仓签出、`npm link` 或插件 bundle；不要向用户提供不存在的 `npm install` 命令。
@@ -90,6 +90,7 @@
 
 ## 下一步（建议顺序）
 
-1. 新接手者先读 `HANDOFF.md`；在 main 上为 `0.4.0` / `2.1.1` 打 tag（`release:check:tag` 通过后）。
+1. 新接手者先读 `HANDOFF.md`；在 main 上为 `0.5.0` / `2.2.0` 打 tag（`release:check:tag` 通过后），
+   这是第一次由 tag 工作流自动创建 GitHub Release。
 2. 保持 Git/tag 分发与本地 bundle 可用；npm registry 发布作为可选的后续发布任务。
 3. 未来有 npm 账号后，先认领 `@ywtuzi` scope，再执行发布检查、dry-run 和正式 publish。

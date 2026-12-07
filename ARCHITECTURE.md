@@ -233,7 +233,7 @@ export function detect(dir) {
 发布目标是 npm 包（`package.json` 的 `files` 只含 `bin/`、`src/`、文档与配置模板）。
 宿主发布后可以 `import '@ywtuzi/devctl'` 拿到 `src/api.js`。
 
-> 当前 `0.4.0` 通过发布 dry-run，但尚未发布到 npm registry。
+> 当前 `0.5.0` 通过发布 dry-run，但尚未发布到 npm registry。
 > 在此之前使用 Git 签出、`npm link` 或插件 bundle 的 `vendor/`。
 
 ### 插件（dsh-devctl-panel）
