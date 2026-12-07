@@ -11,11 +11,11 @@
  * （run / build / stop / exclude / include / git 写操作）才走 CLI，保证「面板执行」
  * 与「终端执行」是同一条路径。
  */
-import { existsSync, readFileSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
 import { randomBytes, timingSafeEqual } from 'node:crypto'
 import { dirname, join, resolve, sep } from 'node:path'
 import { execFile, spawn } from 'node:child_process'
-import { resolveCore, loadCore, cliOfCore, MIN_API_VERSION } from './core.js'
+import { resolveCore, loadCore, cliOfCore, findWorkspaceRoot, MIN_API_VERSION } from './core.js'
 
 export const inject = ['webServer']
 
@@ -123,25 +123,6 @@ function resolveBase(ctx, cfg) {
   return process.cwd().replace(/\\/g, '/')
 }
 
-/**
- * 向上找「工作区根」标记：devctl.config.json（人写配置）或 .devctl/（跑过 devctl 留下的运行态）。
- *
- * 为什么需要：DSH 可能不是从工作区启动的（例如托盘用 .dsh-tray 作启动目录），
- * 此时 workingDirectory.defaultDirectory 指向托盘目录而不是用户的工作区，
- * 面板会显示 0 个项目。devctl 的核心签出通常就在被管理的工作区里，
- * 从核心目录向上找标记能兜住这种情况；仍可用配置 root 显式覆盖。
- */
-function findWorkspaceRoot(startDir) {
-  let dir = startDir
-  for (let i = 0; dir && i < 8; i++) {
-    if (existsSync(join(dir, 'devctl.config.json')) || existsSync(join(dir, '.devctl'))) return dir
-    const parent = dirname(dir)
-    if (parent === dir) break
-    dir = parent
-  }
-  return null
-}
-
 function clip(n, min, max, fallback) {
   const v = Number(n)
   if (!Number.isFinite(v)) return fallback
@@ -200,11 +181,13 @@ export function apply(ctx, config) {
       }
     }
     // 工作区根：显式配置 > 从 DSH 工作目录向上找配置 > 核心签出所在工作区 > 工作目录
+    // 从核心签出推导时跳过核心目录自身的 .devctl（见 core.js findWorkspaceRoot 的说明）。
     let root = base
     if (cfg.root) {
       root = String(cfg.root).replace(/\\/g, '/')
     } else if (api) {
-      root = api.findRoot(base) || findWorkspaceRoot(base) || findWorkspaceRoot(target.dir) || base
+      const coreRoot = target.dir ? findWorkspaceRoot(target.dir, { weakFrom: dirname(target.dir) }) : null
+      root = api.findRoot(base) || findWorkspaceRoot(base) || coreRoot || base
     }
     return { base, root, coreDir: target.dir, coreSource: target.source, cli: target.cli, tried: target.tried, api, coreError }
   }

@@ -19,7 +19,7 @@
     "icon.svg"
   ],
   "scripts": {
-    "test": "node test/boundary.mjs && node test/resolve.mjs"
+    "test": "node test/boundary.mjs && node test/resolve.mjs && node test/http.mjs"
   },
   "peerDependencies": {
     "@ywtuzi/devctl": "^0.3.0"
