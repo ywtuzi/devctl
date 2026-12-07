@@ -23,6 +23,8 @@ const FILES = [
   'daemon.mjs',
   'lifecycle.mjs',
   'api.mjs',
+  'tmp-cleanup.mjs',
+  'record-race.mjs',
   'git.mjs',
 ]
 const TIMEOUT_MS = 90 * 1000

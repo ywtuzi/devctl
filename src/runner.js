@@ -52,15 +52,42 @@ export function recordPath(root, runId) {
   return join(statePaths(root).runs, `${runId}.json`)
 }
 
+// 读运行记录时的瞬态错误（Windows 上 rename 替换目标期间 open/stat 可能短暂失败、
+// 杀软锁文件、writeRecord 的非原子兜底路径写到一半）不能当成「记录不存在」：
+// 此前用 existsSync 预判，而它把一切错误都吞成 false，并发写下约 3% 的读返回错误的 null，
+// 导致 buildTask 收尾时把已标 stopped 的记录覆盖回 success/failed。
+// 现在：直接 open 读取，只有 ENOENT 才算不存在；其余错误 / 半截 JSON 在 ~60ms 内重试。
+const READ_RECORD_RETRIES = 6
+const READ_RECORD_RETRY_MS = 10
+const sleepCell = new Int32Array(new SharedArrayBuffer(4))
+function sleepSync(ms) {
+  Atomics.wait(sleepCell, 0, 0, ms)
+}
+
+/** 稳健地读一个 JSON 文件：ENOENT → null；瞬态错误 / 半截 JSON 重试后仍失败 → null。 */
+function readJsonStable(p) {
+  for (let attempt = 0; ; attempt++) {
+    let text
+    try {
+      text = readFileSync(p, 'utf8')
+    } catch (e) {
+      if (e.code === 'ENOENT') return null
+      if (attempt >= READ_RECORD_RETRIES) return null
+      sleepSync(READ_RECORD_RETRY_MS)
+      continue
+    }
+    try {
+      return JSON.parse(text)
+    } catch {
+      if (attempt >= READ_RECORD_RETRIES) return null
+      sleepSync(READ_RECORD_RETRY_MS)
+    }
+  }
+}
+
 export function readRecord(root, runId) {
   if (!isSafeRunId(runId)) return null
-  const p = recordPath(root, runId)
-  if (!existsSync(p)) return null
-  try {
-    return JSON.parse(readFileSync(p, 'utf8'))
-  } catch {
-    return null
-  }
+  return readJsonStable(recordPath(root, runId))
 }
 
 export function writeRecord(root, runId, patch) {
@@ -95,13 +122,8 @@ export function listRecords(root) {
   if (!existsSync(dir)) return []
   return readdirSync(dir)
     .filter((f) => f.endsWith('.json') && !f.endsWith('.spec.json'))
-    .map((f) => {
-      try {
-        return JSON.parse(readFileSync(join(dir, f), 'utf8'))
-      } catch {
-        return null
-      }
-    })
+    // 同 readRecord：瞬态读失败不能让记录从列表里闪断（面板 status 会据此少报 running）
+    .map((f) => readJsonStable(join(dir, f)))
     .filter(Boolean)
 }
 
