@@ -17,6 +17,7 @@ import {
   taskGroups,
   taskText,
   verbOf,
+  stopOutcome,
 } from '../client-logic.js'
 
 // 翻译函数桩：查得到就翻译，查不到原样返回 key（面板 i18n 约定）
@@ -110,5 +111,25 @@ assert.equal(taskText({ name: 'b', kind: 'run', platform: 'nope' }, t), 'nope ·
 assert.equal(verbOf({ name: 'build' }, t), '打包')
 assert.equal(verbOf({ name: 'custom', label: '发布' }, t), '发布')
 assert.equal(verbOf({ name: 'custom' }, t), 'custom')
+
+// stopOutcome：/stop 的 results 不能只看 HTTP 200
+const refused = [{ runId: 'r', pid: 15016, stopped: false, reason: 'PID 15016 缺少进程身份信息，无法确认归属；拒绝停止' }]
+const o1 = stopOutcome(refused, { platform: 'win32' })
+assert.equal(o1.ok, false)
+assert.ok(o1.message.includes('拒绝停止'), '原因要原样带出')
+assert.ok(o1.message.includes('taskkill /PID 15016 /T /F'), 'Windows 给 taskkill 提示')
+const o2 = stopOutcome(refused, { platform: 'posix' })
+assert.ok(o2.message.includes('kill -9 15016') && !o2.message.includes('taskkill'), 'POSIX 给 kill 提示')
+const o3 = stopOutcome([{ stopped: false, reason: '进程已不在' }], { platform: 'win32' })
+assert.equal(o3.ok, false)
+assert.ok(!o3.message.includes('taskkill'), '没有 pid / 不是归属类拒绝，不给手动结束提示')
+const o4 = stopOutcome([{ runId: 'r', pid: 1, stopped: true, gone: true }])
+assert.deepEqual(o4, { ok: true, warning: '' })
+const o5 = stopOutcome([{ stopped: true, gone: false, stopWarning: '进程在等待窗口内未退出' }])
+assert.equal(o5.ok, true)
+assert.equal(o5.warning, '进程在等待窗口内未退出')
+assert.equal(stopOutcome([]).ok, false, '空结果不能当成功')
+assert.equal(stopOutcome(undefined).ok, false)
+assert.equal(stopOutcome([null, { stopped: true }]).ok, true, 'null 项被忽略')
 
 console.log('logic.mjs OK')

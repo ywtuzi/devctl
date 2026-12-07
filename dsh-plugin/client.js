@@ -107,6 +107,33 @@ window.__ModuleLoader__.load({
     }
 
     /**
+     * 解析 POST /stop 的返回（服务端原样透传 CLI 的 results，拒绝时同样是 HTTP 200）。
+     * CLI 因进程身份无法校验而拒绝停止是安全行为，但面板不能把 200 当成「已停止」：
+     * 有 stopped === false → ok=false，带原因和手动处理提示；有 stopWarning → ok=true 但要附带警告。
+     * @param {unknown} results 服务端 { results } 里的数组
+     * @param {{platform?: string}} [opts] 'win32' 给 taskkill 提示，其它给 kill 提示
+     */
+    function stopOutcome(results, { platform = '' } = {}) {
+      const list = Array.isArray(results) ? results.filter(Boolean) : []
+      if (!list.length) return { ok: false, message: 'stop 没有返回任何结果' }
+      const refused = list.filter((r) => r.stopped === false)
+      if (refused.length) {
+        const first = refused[0]
+        const reason = String(first.reason || first.error || 'CLI 拒绝停止')
+        const pid = first.pid
+        let hint = ''
+        if (pid && /拒绝停止|无法确认归属|已被复用/.test(reason)) {
+          hint = platform === 'win32'
+            ? `；进程可能仍在运行，确认无误后手动结束：taskkill /PID ${pid} /T /F`
+            : `；进程可能仍在运行，确认无误后手动结束：kill -9 ${pid}`
+        }
+        return { ok: false, message: `${reason}${hint}`, refused }
+      }
+      const warned = list.filter((r) => r.stopWarning)
+      return { ok: true, warning: warned.map((r) => r.stopWarning).join('；') || '' }
+    }
+
+    /**
      * 任务展示文案：探测器只给结构化事实（name/kind/platform/detail），翻译在这里做。
      * t(key) 查不到时原样返回 key（面板 i18n 的约定）。
      */
@@ -126,7 +153,7 @@ window.__ModuleLoader__.load({
       if (tk.label && tk.label !== tk.name) return tk.label
       return tk.name
     }
-      return { ANSI_RE, GROUPS, PLATFORM_ORDER, NOT_A_PACKAGE, stripAnsi, groupOf, bareName, fmt, elapsedOf, remoteOf, matchesQuery, lastBuildByProject, taskGroups, verbOf, taskText }
+      return { ANSI_RE, GROUPS, PLATFORM_ORDER, NOT_A_PACKAGE, stripAnsi, groupOf, bareName, fmt, elapsedOf, remoteOf, matchesQuery, lastBuildByProject, taskGroups, verbOf, stopOutcome, taskText }
     })()
 /* __DEVCTL_LOGIC_END__ */
     // 面板纯逻辑（分组 / 时长 / 任务文案 / 搜索匹配 …）来自 client-logic.js，见上方生成块
@@ -142,6 +169,7 @@ window.__ModuleLoader__.load({
       taskGroups,
       taskText,
       verbOf,
+      stopOutcome,
     } = L
 
     // 文件类型图标：直接引用内置 dsh-client-ui-primitives（工作区文件面板同款）。
@@ -221,6 +249,8 @@ window.__ModuleLoader__.load({
   color: var(--dsw-alias-state-warn-primary) !important;
 }
 .devctl-chip.is-selected { border-color: var(--dsw-alias-brand-primary) !important; }
+/* 变更树的状态字母：可点 = 按该状态过滤 */
+.devctl-letter:hover { background: var(--dsw-alias-bg-layer-2) !important; }
 /* git 分支行（GitLens 式列表）：hover 才出现操作提示 */
 .devctl-git-item { outline: none; text-align: left; width: 100%; background: transparent; }
 .devctl-git-item:hover { background: var(--dsw-alias-bg-layer-2) !important; }
@@ -366,6 +396,14 @@ window.__ModuleLoader__.load({
           'git.historyTip': '点击展开 / 收起最近提交记录',
           'git.historyEmpty': '（没有提交记录）',
           'git.noUpstream': '未跟踪远端',
+    'git.tracking': '跟踪',
+    'git.filterBy': '只看',
+    'git.filterClear': '清除过滤',
+    'git.commitFilesTip': '点击查看该提交改了哪些文件',
+    'git.showAtCommit': '查看该提交中的差异',
+    'git.commitNoFiles': '该提交没有文本文件变更（如合并提交）',
+    'git.commitKeys': 'Ctrl+Enter 提交 · Esc 取消',
+    'git.pullNone': '已与远端同步，没有新提交可拉取',
           'git.detached': 'detached HEAD',
           'git.nonGit': '该目录不是 git 仓库',
           'git.fetch': '拉取远端信息 (fetch)',
@@ -508,6 +546,14 @@ window.__ModuleLoader__.load({
           'git.historyTip': 'click to expand / collapse recent commits',
           'git.historyEmpty': '(no commits)',
           'git.noUpstream': 'no upstream',
+    'git.tracking': 'tracking',
+    'git.filterBy': 'Show only',
+    'git.filterClear': 'Clear filter',
+    'git.commitFilesTip': 'Click to see files changed in this commit',
+    'git.showAtCommit': 'Show diff in this commit',
+    'git.commitNoFiles': 'No textual file changes in this commit (e.g. a merge)',
+    'git.commitKeys': 'Ctrl+Enter to commit · Esc to cancel',
+    'git.pullNone': 'Up to date with remote, nothing to pull',
           'git.detached': 'detached HEAD',
           'git.nonGit': 'not a git repository',
           'git.fetch': 'Fetch',
@@ -626,6 +672,10 @@ window.__ModuleLoader__.load({
           // git 面板里的变更文件清单展开状态（按项目 id 记，切项目互不影响）
           // null = 未表态：有变更时自动展开；用户点徽标后固定为显式选择
           const [gitShowFiles, setGitShowFiles] = useState(null)
+          // 变更树按状态过滤（点 chip 或文件行的状态字母切换；空 = 不过滤）
+          const [gitStateFilter, setGitStateFilter] = useState(() => new Set())
+          // git 详情的客户端内存缓存：重开同一项目先用上次数据渲染，再静默刷新，消掉 1s 空白
+          const gitDetailMem = useRef(new Map())
           // commit 起草层：{ id, msg } —— 提交信息必须用户显式输入，面板不做任何自动提交
           const [gitCommitDraft, setGitCommitDraft] = useState(null)
           // 文件树目录折叠状态（Set<目录全路径>）
@@ -636,6 +686,8 @@ window.__ModuleLoader__.load({
           const [gitLogOpen, setGitLogOpen] = useState(() => new Set())
           // 已拉取的提交记录：{ [同上key]: { loading, commits, error } }
           const [gitLogs, setGitLogs] = useState({})
+          // 提交记录展开：{ [`${id}:${sha}`]: { loading, files, error } }；有 key = 展开
+          const [gitCommitOpen, setGitCommitOpen] = useState({})
           // 文件 diff 查看层：{ id, path, side, loading, unified, untracked, truncated, error }
           const [gitDiff, setGitDiff] = useState(null)
           const [excluded, setExcluded] = useState([])
@@ -754,6 +806,15 @@ window.__ModuleLoader__.load({
             const el = conBodyRef.current
             if (el && con && con.autoScroll) el.scrollTop = el.scrollHeight
           }, [con && con.text, con && con.autoScroll])
+
+          // 停止：服务端对 CLI 结果原样透传，拒绝（身份无法校验）也是 200，必须看 results
+          const isWin = typeof navigator !== 'undefined' && /Win/i.test(navigator.platform || '')
+          const stopRec = async (rec, okText) => {
+            const r = await post('/stop', { runId: rec.runId })
+            const o = stopOutcome(r && r.results, { platform: isWin ? 'win32' : 'posix' })
+            if (!o.ok) throw new Error(o.message)
+            return o.warning ? `${okText}（${o.warning}）` : okText
+          }
 
           const act = async (label, fn) => {
             setBusy(label)
@@ -1215,11 +1276,21 @@ window.__ModuleLoader__.load({
             // 提交记录展开态/缓存随项目重置
             setGitLogOpen(new Set())
             setGitLogs({})
+            setGitCommitOpen({})
             // 变更文件清单：null = 未表态，随数据自动决定（有变更默认展开）
             setGitShowFiles(null)
-            setGitPanel({ id, loading: true, data: null, error: null })
+            setGitStateFilter(new Set())
+            const cached = gitDetailMem.current.get(id)
+            if (cached) {
+              // 先用上次快照占位（fetching 让头部显示"同步中"），下面同一次请求到了再整体替换；
+              // 首次打开没有缓存，走完整 loading 路径
+              setGitPanel({ id, loading: false, data: cached, error: null, fetching: true })
+            } else {
+              setGitPanel({ id, loading: true, data: null, error: null })
+            }
             try {
               const d = await call(`/git-detail?id=${encodeURIComponent(id)}`)
+              gitDetailMem.current.set(id, d)
               setGitPanel((g) => (g && g.id === id ? { ...g, loading: false, data: d } : g))
               if (d && d.status && d.status.ok) {
                 setGitKnown((k) => ({ ...k, [id]: d.status }))
@@ -1252,6 +1323,7 @@ window.__ModuleLoader__.load({
           const refreshGitDetail = useCallback(async (id) => {
             try {
               const d = await call(`/git-detail?id=${encodeURIComponent(id)}`)
+              gitDetailMem.current.set(id, d)
               setGitPanel((g) => (g && g.id === id ? { ...g, data: d, error: null } : g))
               if (d && d.status && d.status.ok) {
                 setGitKnown((k) => ({ ...k, [id]: d.status }))
@@ -1353,10 +1425,13 @@ window.__ModuleLoader__.load({
           }
 
           // 打开单文件 diff（点击文件行触发，读操作零风险）
-          const openGitDiff = async (id, f, side) => {
-            setGitDiff({ id, path: f.path, side, state: f.state, loading: true, unified: null, error: null })
+          // rev 存在 = 看该文件在某个提交里的差异（提交记录展开 → 点文件），其余参数忽略
+          const openGitDiff = async (id, f, side, rev) => {
+            setGitDiff({ id, path: f.path, side, state: f.state, rev: rev || null, loading: true, unified: null, error: null })
             try {
-              const q = `id=${encodeURIComponent(id)}&path=${encodeURIComponent(f.path)}&staged=${side === 'staged' ? 1 : 0}&untracked=${f.state === 'untracked' ? 1 : 0}`
+              const q = rev
+                ? `id=${encodeURIComponent(id)}&path=${encodeURIComponent(f.path)}&rev=${encodeURIComponent(rev)}`
+                : `id=${encodeURIComponent(id)}&path=${encodeURIComponent(f.path)}&staged=${side === 'staged' ? 1 : 0}&untracked=${f.state === 'untracked' ? 1 : 0}`
               const d = await call(`/git-diff?${q}`)
               setGitDiff((g) => (g && g.id === id && g.path === f.path ? { ...g, loading: false, ...d } : g))
             } catch (e) {
@@ -1400,8 +1475,17 @@ window.__ModuleLoader__.load({
             // 变更清单展开态：null=未表态（默认展开），点徽标后为显式 true/false
             const showFiles = gitShowFiles === null ? true : gitShowFiles
             const allFiles = st && st.ok && st.files ? st.files : []
-            const stagedFiles = allFiles.filter((f) => f.staged)
-            const unstagedFiles = allFiles.filter((f) => !f.staged)
+            // 状态过滤（点 chip / 状态字母切换）：只影响树的两组，头部与 chip 的计数始终是总数
+            const stateFilter = gitStateFilter
+            const shownFiles = stateFilter.size ? allFiles.filter((f) => stateFilter.has(f.state)) : allFiles
+            const toggleStateFilter = (state) => setGitStateFilter((s) => {
+              const m = new Set(s)
+              if (m.has(state)) m.delete(state)
+              else m.add(state)
+              return m
+            })
+            const stagedFiles = shownFiles.filter((f) => f.staged)
+            const unstagedFiles = shownFiles.filter((f) => !f.staged)
             // hero 徽标口径 = 下方变更树口径：files 清单总数（含未跟踪），不再用 dirty（staged+modified，不含未跟踪），
             // 否则顶部 ±15 和树里 16 变更文件 两个数字打架
             const changedN = st && st.ok ? allFiles.length : dirty
@@ -1551,8 +1635,10 @@ window.__ModuleLoader__.load({
                   h('span', { style: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', color: f.state === 'conflict' || f.state === 'deleted' ? color : 'inherit' } }, name),
                   // 状态字母列：M/A/D/R/C/U/!（与顶部徽标、ⓘ 图例同一套）
                   h('span', {
-                    style: { width: 14, flexShrink: 0, textAlign: 'center', fontSize: 10, fontWeight: 700, color, fontFamily: 'ui-monospace, Consolas, monospace' },
-                    title: t('git.f.' + f.state),
+                    className: 'devctl-letter',
+                    style: { width: 14, flexShrink: 0, textAlign: 'center', fontSize: 10, fontWeight: 700, color, fontFamily: 'ui-monospace, Consolas, monospace', cursor: 'pointer', borderRadius: 3, background: stateFilter.has(f.state) ? 'color-mix(in srgb, ' + color + ' 28%, transparent)' : 'transparent' },
+                    title: `${t('git.f.' + f.state)} · ${t('git.filterBy')} ${t('git.f.' + f.state)}`,
+                    onClick: (e) => { e.stopPropagation(); toggleStateFilter(f.state) },
                   }, STATE_LETTER[f.state] || '?'),
                   // 行数统计（numstat，来自 git-detail 同批数据）；二进制/无数据走同宽占位
                   !s
@@ -1685,13 +1771,57 @@ window.__ModuleLoader__.load({
                 return h('div', { key: 'log', className: 'devctl-expand-in', style: { ...styles.meta, fontSize: 11, padding: '2px 8px 6px 26px' } }, t('git.historyEmpty'))
               }
               return h('div', { key: 'log', className: 'devctl-expand-in', style: { padding: '2px 8px 6px 22px' } },
-                rec.commits.map((cm) =>
-                  h('div', { key: cm.sha + cm.subject, style: { padding: '2px 0', borderLeft: '1px solid var(--dsw-alias-border-l2)', paddingLeft: 10, marginLeft: 4 } },
-                    h('div', { style: { display: 'flex', alignItems: 'baseline', gap: 6, fontSize: 11 } },
+                rec.commits.map((cm) => {
+                  // 点提交行 = 展开它改了哪些文件（首展 1 次请求 + 缓存）；点文件 = 该提交里的差异
+                  const ck = `${gitPanel.id}:${cm.sha}`
+                  const co = gitCommitOpen[ck]
+                  const toggleCommit = () => {
+                    if (co) {
+                      setGitCommitOpen((m) => { const n = { ...m }; delete n[ck]; return n })
+                      return
+                    }
+                    setGitCommitOpen((m) => ({ ...m, [ck]: { loading: true } }))
+                    call(`/git-commit?id=${encodeURIComponent(gitPanel.id)}&sha=${encodeURIComponent(cm.sha)}`)
+                      .then((r) => setGitCommitOpen((m) => ({ ...m, [ck]: { loading: false, files: (r && r.files) || [] } })))
+                      .catch((err) => setGitCommitOpen((m) => ({ ...m, [ck]: { loading: false, error: err.message } })))
+                  }
+                  return h('div', { key: cm.sha + cm.subject, style: { padding: '2px 0', borderLeft: '1px solid var(--dsw-alias-border-l2)', paddingLeft: 10, marginLeft: 4 } },
+                    h('div', {
+                      style: { display: 'flex', alignItems: 'baseline', gap: 6, fontSize: 11, cursor: 'pointer', borderRadius: 4 },
+                      className: 'devctl-git-item',
+                      title: `${cm.subject} · ${t('git.commitFilesTip')}`,
+                      onClick: (ev) => { if (ev.target.closest('button')) return; toggleCommit() },
+                    },
+                      h('span', { style: { width: '1em', flexShrink: 0, color: 'var(--dsw-alias-label-secondary)', fontSize: 10 } }, co ? '▾' : '▸'),
                       h('span', { style: { fontFamily: 'ui-monospace, Consolas, monospace', color: 'var(--dsw-alias-label-secondary)', flexShrink: 0 } }, cm.sha),
                       h('span', { style: { minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }, title: cm.subject }, cm.subject)),
-                    h('div', { style: { ...styles.meta, fontSize: 10, marginTop: 1 } },
-                      [cm.author, cm.when].filter(Boolean).join(' · ')))))
+                    h('div', { style: { ...styles.meta, fontSize: 10, marginTop: 1, paddingLeft: '1em' } },
+                      [cm.author, cm.when].filter(Boolean).join(' · ')),
+                    co
+                      ? h('div', { className: 'devctl-expand-in', style: { padding: '2px 0 2px 1em' } },
+                          co.loading
+                            ? [0, 1].map((i) => h('div', { key: i, className: 'devctl-skel', style: { height: 12, width: `${70 - i * 15}%`, marginTop: 4 } }))
+                            : co.error
+                              ? h('div', { style: { color: 'var(--dsw-alias-state-error-primary)', fontSize: 11 } }, `git show 失败: ${co.error}`)
+                              : co.files.length
+                                ? co.files.map((cf) =>
+                                    h('div', {
+                                      key: cf.path,
+                                      className: 'devctl-git-item',
+                                      style: { display: 'flex', alignItems: 'center', gap: 6, fontSize: 11, padding: '1px 4px', borderRadius: 4, cursor: 'pointer' },
+                                      title: `${cf.path} · ${t('git.showAtCommit')}`,
+                                      onClick: () => openGitDiff(gitPanel.id, { path: cf.path, state: 'modified' }, 'staged', cm.sha),
+                                    },
+                                      h('span', { style: { width: 16, flexShrink: 0, display: 'inline-flex', justifyContent: 'center', color: 'var(--dsw-alias-label-secondary)' } }, fileTypeIcon(cf.path.split('/').pop()) || '·'),
+                                      h('span', { style: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, cf.path),
+                                      cf.add != null && cf.del != null
+                                        ? h('span', { style: { display: 'inline-flex', gap: 5, fontSize: 10, fontVariantNumeric: 'tabular-nums', flexShrink: 0 } },
+                                            h('span', { style: { minWidth: 26, textAlign: 'right', color: 'var(--dsw-alias-state-success-primary)' } }, `+${cf.add}`),
+                                            h('span', { style: { minWidth: 26, textAlign: 'right', color: 'var(--dsw-alias-state-error-primary)' } }, `−${cf.del}`))
+                                        : null))
+                                : h('div', { style: { ...styles.meta, fontSize: 11 } }, t('git.commitNoFiles')))
+                      : null)
+                }))
             }
 
             const branchRow = (b, section) =>
@@ -1759,7 +1889,18 @@ window.__ModuleLoader__.load({
                 commitLine(b),
                 historyBlock(section === 'remote' ? 'remote' : 'local', b.name))
 
-            return h('div', { style: { ...styles.overlay, padding: '10px 12px' } },
+            // Esc 逐层退出：diff 抽屉 → 提交草稿 → 整个 git 面板（焦点在面板内任意子元素时冒泡到这里）
+            return h('div', {
+              style: { ...styles.overlay, padding: '10px 12px' },
+              onKeyDown: (ev) => {
+                if (ev.key !== 'Escape') return
+                ev.preventDefault()
+                ev.stopPropagation()
+                if (gitDiff) setGitDiff(null)
+                else if (gitCommitDraft) setGitCommitDraft(null)
+                else setGitPanel(null)
+              },
+            },
               // 面包屑 + 刷新：定位 = 项目列表 / <id> · Git（负边距让导航条通栏）
               h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', margin: '-10px -12px 8px' } },
                 crumbs([
@@ -1781,16 +1922,25 @@ window.__ModuleLoader__.load({
                       changedN != null && changedN > 0
                         ? badge(`±${changedN}`, 'var(--dsw-alias-state-warn-primary)', `${changedN} ${t('git.files')}`)
                         : changedN === 0 ? badge('✓', 'var(--dsw-alias-state-success-primary)', t('git.clean')) : null),
+                    // 第二行：两个坐标系各自带标签——"跟踪谁"（同步轴）与"工作区怎么样"（变更轴），
+                    // 不再只露一个未跟踪数让人猜
                     h('div', { style: styles.meta },
-                      [st && st.ok ? st.upstream || t('git.noUpstream') : null,
-                       st && st.ok && st.untracked ? `${st.untracked} ${t('git.untracked')}` : null,
+                      [st && st.ok ? `${t('git.tracking')} ${st.upstream || t('git.noUpstream')}` : null,
+                       changedN != null
+                         ? changedN > 0 && st && st.ok
+                           ? `${changedN} ${t('git.files')}（${st.fileCounts.modified} ${t('git.f.modified')} · ${st.fileCounts.untracked} ${t('git.f.untracked')}${st.fileCounts.added ? ` · ${st.fileCounts.added} ${t('git.f.added')}` : ''}${st.fileCounts.deleted ? ` · ${st.fileCounts.deleted} ${t('git.f.deleted')}` : ''}）`
+                           : t('git.clean')
+                         : null,
                        gitPanel.fetching ? '⟳ 同步远端中…' : null].filter(Boolean).join(' · '))),
                   // 同步操作：pull 高亮（behind>0）、待提交区有内容 commit 高亮、ahead>0 push 高亮；
                   // fetch 移到「远端分支」区头右侧（语义更贴近）
                   h('div', { style: { display: 'flex', gap: 4, flexWrap: 'wrap', justifyContent: 'flex-end' } },
+                    // pull 只在确实落后时可用：与远端同步时它是空操作，禁用并说明原因，
+                    // 让「接下来该点哪个按钮」一眼可判（落后→更新，领先→推送，有暂存→提交）
                     h('button', {
                       style: { ...(behind > 0 ? { ...styles.btn, ...styles.btnRun } : styles.btn), fontSize: 10, padding: '2px 8px' },
-                      disabled: isBusy, title: t('git.confirm.pull'),
+                      disabled: isBusy || behind === 0,
+                      title: behind === 0 ? t('git.pullNone') : t('git.confirm.pull'),
                       onClick: () => requestGitAction('pull', gitPanel.id),
                     }, `⇣ ${t('git.pull')}${behind > 0 ? ` (${behind})` : ''}`),
                     h('button', {
@@ -1836,7 +1986,9 @@ window.__ModuleLoader__.load({
                         onClick: () => setGitShowFiles(!showFiles),
                       },
                         h('span', { style: { fontSize: 9, color: 'var(--dsw-alias-label-secondary)' } }, showFiles ? '▾' : '▸'),
-                        `${st.files.length}${st.filesTruncated ? '+' : ''} ${t('git.files')}`),
+                        stateFilter.size
+                          ? `${shownFiles.length} / ${st.files.length}${st.filesTruncated ? '+' : ''} ${t('git.files')}`
+                          : `${st.files.length}${st.filesTruncated ? '+' : ''} ${t('git.files')}`),
                       (() => {
                         const fc = st.fileCounts || {}
                         const cnt = { conflict: fc.conflict || 0, added: fc.added || 0, modified: fc.modified || 0, deleted: fc.deleted || 0, renamed: (fc.renamed || 0) + (fc.copied || 0), untracked: st.untracked || 0 }
@@ -1849,19 +2001,32 @@ window.__ModuleLoader__.load({
                           ['untracked', 'var(--dsw-alias-label-secondary)'],
                         ]
                           .filter(([k]) => cnt[k] > 0)
-                          .map(([k, color]) =>
-                            h('span', {
+                          .map(([k, color]) => {
+                            const on = stateFilter.has(k)
+                            return h('button', {
                               key: k,
+                              className: 'devctl-chip',
                               style: {
                                 display: 'inline-flex', alignItems: 'center', gap: 4, padding: '0 7px 0 5px', borderRadius: 999,
-                                fontSize: 10, fontWeight: 600, lineHeight: '16px', color,
-                                background: `color-mix(in srgb, ${color} 10%, transparent)`,
-                                border: `1px solid color-mix(in srgb, ${color} 30%, transparent)`,
+                                fontSize: 10, fontWeight: 600, lineHeight: '16px', color, cursor: 'pointer',
+                                background: on ? `color-mix(in srgb, ${color} 28%, transparent)` : `color-mix(in srgb, ${color} 10%, transparent)`,
+                                border: `1px solid color-mix(in srgb, ${color} ${on ? 70 : 30}%, transparent)`,
                               },
-                              title: t('git.f.' + k),
+                              title: on ? `${t('git.filterClear')}：${t('git.f.' + k)}` : `${t('git.filterBy')} ${t('git.f.' + k)}`,
+                              onClick: () => toggleStateFilter(k),
                             },
                               h('span', { style: { fontFamily: 'ui-monospace, Consolas, monospace', fontWeight: 700 } }, STATE_LETTER[k] || '?'),
-                              `${t('git.f.' + k)} ${cnt[k]}`))
+                              `${t('git.f.' + k)} ${cnt[k]}`)
+                          })
+                          .concat(stateFilter.size
+                            ? [h('button', {
+                                key: 'clear',
+                                className: 'devctl-chip',
+                                style: { display: 'inline-flex', alignItems: 'center', padding: '0 7px', borderRadius: 999, fontSize: 10, lineHeight: '16px', cursor: 'pointer', color: 'var(--dsw-alias-label-secondary)', background: 'transparent', border: '1px dashed var(--dsw-alias-border-l2)' },
+                                title: t('git.filterClear'),
+                                onClick: () => setGitStateFilter(new Set()),
+                              }, `× ${t('git.filterClear')}`)]
+                            : [])
                       })(),
                       // 状态图例：悬浮显示完整对照表（含目录计数说明），零渲染开销
                       h('button', {
@@ -2007,6 +2172,12 @@ window.__ModuleLoader__.load({
             // 起草层随时反映当前待提交区（用户可能回列表继续勾选）
             const sd = gitPanel && gitPanel.id === d.id ? gitPanel.data : null
             const staged = sd && sd.status && sd.status.ok ? sd.status.files.filter((f) => f.staged) : []
+            // 提交动作与按钮共用：Ctrl/Cmd+Enter 提交（裸 Enter 保留换行，提交信息常多行），Esc 取消
+            const submitCommit = () => {
+              if (!trimmed || !staged.length) return
+              setGitCommitDraft(null)
+              requestGitAction('commit', d.id, undefined, undefined, trimmed)
+            }
             return drawerWith(() => setGitCommitDraft(null), h('div', { className: 'devctl-drawer', style: styles.drawer },
               crumbs([
                 { label: t('nav.projects'), onClick: () => setGitCommitDraft(null) },
@@ -2025,19 +2196,21 @@ window.__ModuleLoader__.load({
                 maxLength: 500,
                 autoFocus: true,
                 onChange: (e) => setGitCommitDraft({ ...d, msg: e.target.value }),
+                onKeyDown: (ev) => {
+                  if (ev.key === 'Escape') { ev.preventDefault(); setGitCommitDraft(null); return }
+                  if (ev.key === 'Enter' && (ev.ctrlKey || ev.metaKey)) { ev.preventDefault(); submitCommit() }
+                },
               }),
-              h('div', { style: { ...styles.meta, marginTop: 4 } }, `${msg.length}/500`),
+              h('div', { style: { ...styles.meta, marginTop: 4, display: 'flex', gap: 8 } },
+                h('span', null, `${msg.length}/500`),
+                h('span', { style: { marginLeft: 'auto', opacity: 0.8 } }, t('git.commitKeys'))),
               h('div', { style: styles.actions },
                 h('button', { style: styles.btn, onClick: () => setGitCommitDraft(null) }, t('cancel')),
                 h('button', {
                   style: { ...styles.btn, ...styles.btnRun },
                   disabled: !trimmed || !staged.length,
                   title: !trimmed ? t('git.commitMsgPh') : (!staged.length ? t('git.commitNudge') : ''),
-                  onClick: () => {
-                    const m = trimmed
-                    setGitCommitDraft(null)
-                    requestGitAction('commit', d.id, undefined, undefined, m)
-                  },
+                  onClick: submitCommit,
                 }, t('git.commit')))))
           }
 
@@ -2101,7 +2274,7 @@ window.__ModuleLoader__.load({
                 }, '×')),
               h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, marginTop: 8 } },
                 h('span', { style: { ...styles.meta, flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } },
-                  g.path + (g.untracked ? ` · ${t('git.untrackedNew')}` : '')),
+                  g.path + (g.rev ? ` @ ${g.rev}` : '') + (g.untracked ? ` · ${t('git.untrackedNew')}` : '')),
                 plus || minus
                   ? h('span', null,
                       h('span', { style: { color: 'var(--dsw-alias-state-success-primary)', fontSize: 11 } }, `+${plus}`),
@@ -2285,10 +2458,7 @@ window.__ModuleLoader__.load({
                   ? h('button', {
                       style: { ...styles.btn, ...styles.btnStop },
                       disabled: busy === rec.runId,
-                      onClick: () => act(rec.runId, async () => {
-                        await post('/stop', { runId: rec.runId })
-                        return `${rec.projectId} 已停止`
-                      }),
+                      onClick: () => act(rec.runId, () => stopRec(rec, `${rec.projectId} 已停止`)),
                     }, t('stop'))
                   : null,
                 rec && rec.url ? h('button', { style: styles.btn, onClick: () => window.open(rec.url, '_blank') }, t('openUrl')) : null,
@@ -2341,10 +2511,7 @@ window.__ModuleLoader__.load({
                   h('button', { style: styles.btn, onClick: () => openConsole(r.runId) }, t('console')),
                   h('button', {
                     style: { ...styles.btn, ...styles.btnStop }, disabled: busy === r.runId,
-                    onClick: () => act(r.runId, async () => {
-                      await post('/stop', { runId: r.runId })
-                      return `${r.projectId} 已停止`
-                    }),
+                    onClick: () => act(r.runId, () => stopRec(r, `${r.projectId} 已停止`)),
                   }, t('stop')))
               )
             }
@@ -2361,10 +2528,7 @@ window.__ModuleLoader__.load({
                   h('button', { style: styles.btn, onClick: () => openConsole(r.runId) }, t('console')),
                   h('button', {
                     style: { ...styles.btn, ...styles.btnStop }, disabled: busy === r.runId,
-                    onClick: () => act(r.runId, async () => {
-                      await post('/stop', { runId: r.runId })
-                      return `${r.projectId} 打包已中止`
-                    }),
+                    onClick: () => act(r.runId, () => stopRec(r, `${r.projectId} 打包已中止`)),
                   }, t('stop')))
               )
             }

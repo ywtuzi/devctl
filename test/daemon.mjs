@@ -92,6 +92,33 @@ try {
   assert.match(terminal, /hello/)
   assert.equal(readRecord(root, spec.runId).status, 'failed')
 
+  // stop 在子进程运行期间写下的终态（stopped / stale）不能被 close 收尾改写成 exited/failed：
+  // stale 尤其重要——它是「身份无法校验、拒绝停止」的记录，被改成 failed 会看起来像真的失败过
+  for (const terminal of ['stopped', 'stale']) {
+    writeRecord(root, spec.runId, { status: 'starting', error: null })
+    const child2 = new EventEmitter()
+    child2.pid = 12346
+    child2.stdout = new EventEmitter()
+    child2.stderr = new EventEmitter()
+    child2.kill = () => {}
+    const p2 = main(spec, {
+      open: () => 1,
+      close: () => {},
+      write: () => {},
+      stdout: { write: () => {} },
+      spawn: () => child2,
+      processIdentity: () => 'test:identity',
+      killTree: () => {},
+      manageSignals: false,
+    })
+    await new Promise((r) => setImmediate(r)) // 让 main 跑过 spawn 与 running 写入
+    assert.equal(readRecord(root, spec.runId).status, 'running')
+    writeRecord(root, spec.runId, { status: terminal }) // 模拟 stop 在运行期间写下终态
+    child2.emit('close', 3)
+    assert.equal(await p2, 0)
+    assert.equal(readRecord(root, spec.runId).status, terminal, `${terminal} 不应被 close 覆盖`)
+  }
+
   console.log('daemon.mjs OK')
 } finally {
   removeTmp(root)

@@ -96,6 +96,33 @@ export function verbOf(tk, t) {
 }
 
 /**
+ * 解析 POST /stop 的返回（服务端原样透传 CLI 的 results，拒绝时同样是 HTTP 200）。
+ * CLI 因进程身份无法校验而拒绝停止是安全行为，但面板不能把 200 当成「已停止」：
+ * 有 stopped === false → ok=false，带原因和手动处理提示；有 stopWarning → ok=true 但要附带警告。
+ * @param {unknown} results 服务端 { results } 里的数组
+ * @param {{platform?: string}} [opts] 'win32' 给 taskkill 提示，其它给 kill 提示
+ */
+export function stopOutcome(results, { platform = '' } = {}) {
+  const list = Array.isArray(results) ? results.filter(Boolean) : []
+  if (!list.length) return { ok: false, message: 'stop 没有返回任何结果' }
+  const refused = list.filter((r) => r.stopped === false)
+  if (refused.length) {
+    const first = refused[0]
+    const reason = String(first.reason || first.error || 'CLI 拒绝停止')
+    const pid = first.pid
+    let hint = ''
+    if (pid && /拒绝停止|无法确认归属|已被复用/.test(reason)) {
+      hint = platform === 'win32'
+        ? `；进程可能仍在运行，确认无误后手动结束：taskkill /PID ${pid} /T /F`
+        : `；进程可能仍在运行，确认无误后手动结束：kill -9 ${pid}`
+    }
+    return { ok: false, message: `${reason}${hint}`, refused }
+  }
+  const warned = list.filter((r) => r.stopWarning)
+  return { ok: true, warning: warned.map((r) => r.stopWarning).join('；') || '' }
+}
+
+/**
  * 任务展示文案：探测器只给结构化事实（name/kind/platform/detail），翻译在这里做。
  * t(key) 查不到时原样返回 key（面板 i18n 的约定）。
  */
