@@ -7,7 +7,7 @@
 //   Tier 0  readBranchFast   直读文件，随 /projects 热路径返回，只出分支名
 //   Tier 1  gitStatusDetail  单仓一次 spawn（~1s），点击项目 git 面板时才调，带缓存
 //   Tier 2  gitFetch/Pull/Switch 显式操作，面板走 CLI 执行（与终端同路径）
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, statSync } from 'node:fs'
 import { join, dirname, isAbsolute } from 'node:path'
 import { execFile } from 'node:child_process'
 
@@ -246,9 +246,41 @@ export function parseStatusSb(out) {
 }
 
 export async function gitStatusDetail(absPath) {
-  const r = await git(absPath, ['status', '-sb', '-unormal'])
+  // -uall：未跟踪目录逐文件列出。默认的 -unormal 会把整个目录报成一条 "?? dir/"，
+  // 面板的变更树就把它当成一个不可展开的"文件"，用户既看不到里面有什么，也暂存不了单个文件。
+  const r = await git(absPath, ['status', '-sb', '-uall'])
   if (!r.ok) return { ok: false, error: r.err || 'git status 失败' }
   return parseStatusSb(r.out)
+}
+
+/* ------------------------------ 未跟踪文件行数 ------------------------------ */
+
+// 未跟踪文件 git diff --numstat 不统计（不在索引里）。面板用 fs 直接数行，零 spawn。
+// 上限保护：文件数 / 单文件大小 / 二进制（含 NUL 字节）都不算，避免把 node_modules 一样的
+// 未跟踪目录或大文件读进内存。
+const UNTRACKED_STAT_MAX_FILES = 300
+const UNTRACKED_STAT_MAX_BYTES = 512 * 1024
+
+/** 给未跟踪文件补 numstat 形状的 { add, del }；写进 worktree 映射，与 git 的 numstat 同一口径（新文件 = 全是新增行） */
+export function untrackedNumstat(absPath, files) {
+  const out = {}
+  let n = 0
+  for (const f of files || []) {
+    if (f.state !== 'untracked') continue
+    if (n >= UNTRACKED_STAT_MAX_FILES) break
+    const abs = join(absPath, f.path)
+    try {
+      if (statSync(abs).size > UNTRACKED_STAT_MAX_BYTES) continue
+      const text = readFileSync(abs, 'utf8')
+      if (text.includes('\0')) continue
+      const add = text.length === 0 ? 0 : text.split('\n').length - (text.endsWith('\n') ? 1 : 0)
+      out[f.path] = { add, del: 0 }
+      n++
+    } catch {
+      /* 读不到就不显示行数 */
+    }
+  }
+  return out
 }
 
 /**
@@ -577,13 +609,16 @@ export async function gitDiffUntracked(absPath, path) {
 
 /* ------------------------------ 快照与操作表 ------------------------------ */
 
-/** 单仓 git 面板快照：三次 spawn 并行，墙钟 ≈ 最慢的那条 */
+/** 单仓 git 面板快照：三次 spawn 并行，墙钟 ≈ 最慢的那条；未跟踪文件行数用 fs 补齐 */
 export async function gitSnapshot(absPath) {
   const [status, branches, numstat] = await Promise.all([
     gitStatusDetail(absPath),
     gitBranches(absPath),
     gitNumstat(absPath),
   ])
+  if (numstat.ok && status.ok && status.files) {
+    numstat.worktree = { ...numstat.worktree, ...untrackedNumstat(absPath, status.files) }
+  }
   return { absPath, status, branches, numstat }
 }
 

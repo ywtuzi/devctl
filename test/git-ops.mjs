@@ -5,6 +5,8 @@ import { execFileSync } from 'node:child_process'
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import {
+  untrackedNumstat,
+  gitSnapshot,
   gitFetch,
   gitPull,
   gitPush,
@@ -125,6 +127,26 @@ try {
   assert.equal((await gitDeleteBranch(a, 'conflicting', true)).ok, true)
   const br = await gitBranches(a)
   ok('分支列表不再含 conflicting', !JSON.stringify(br).includes('"conflicting"'))
+
+  // 未跟踪目录逐文件列出（-uall），且未跟踪文件有行数（fs 数行，不算二进制/大文件）
+  mkdirSync(join(a, 'newdir', 'deep'), { recursive: true })
+  writeFileSync(join(a, 'newdir', 'one.txt'), 'a\nb\nc\n')
+  writeFileSync(join(a, 'newdir', 'deep', 'two.txt'), 'x\ny')
+  writeFileSync(join(a, 'newdir', 'blob.bin'), Buffer.from([0, 1, 2, 0, 3]))
+  writeFileSync(join(a, 'newdir', 'empty.txt'), '')
+  st = await gitStatusDetail(a)
+  const untrackedPaths = st.files.filter((f) => f.state === 'untracked').map((f) => f.path)
+  ok('-uall：未跟踪目录按文件列出', untrackedPaths.includes('newdir/one.txt') && untrackedPaths.includes('newdir/deep/two.txt'))
+  ok('-uall：不再出现目录条目', !untrackedPaths.some((p) => p.endsWith('/')))
+  assert.equal(st.untracked, 4)
+  const uns = untrackedNumstat(a, st.files)
+  ok('未跟踪文件行数按 fs 数', uns['newdir/one.txt']?.add === 3 && uns['newdir/deep/two.txt']?.add === 2)
+  ok('未跟踪文件 del 恒为 0', uns['newdir/one.txt']?.del === 0)
+  ok('二进制不算行数', !('newdir/blob.bin' in uns))
+  ok('空文件 0 行', uns['newdir/empty.txt']?.add === 0)
+  const snap = await gitSnapshot(a)
+  ok('gitSnapshot 把未跟踪行数并进 numstat.worktree', snap.numstat.worktree['newdir/one.txt']?.add === 3)
+  shIn(a, 'clean', '-fdq')
 
   console.log('git-ops.mjs OK')
 } finally {

@@ -366,6 +366,8 @@ window.__ModuleLoader__.load({
           'git.historyTip': '点击展开 / 收起最近提交记录',
           'git.historyEmpty': '（没有提交记录）',
           'git.noUpstream': '未跟踪远端',
+    'git.tracking': '跟踪',
+    'git.pullNone': '已与远端同步，没有新提交可拉取',
           'git.detached': 'detached HEAD',
           'git.nonGit': '该目录不是 git 仓库',
           'git.fetch': '拉取远端信息 (fetch)',
@@ -508,6 +510,8 @@ window.__ModuleLoader__.load({
           'git.historyTip': 'click to expand / collapse recent commits',
           'git.historyEmpty': '(no commits)',
           'git.noUpstream': 'no upstream',
+    'git.tracking': 'tracking',
+    'git.pullNone': 'Up to date with remote, nothing to pull',
           'git.detached': 'detached HEAD',
           'git.nonGit': 'not a git repository',
           'git.fetch': 'Fetch',
@@ -1781,16 +1785,25 @@ window.__ModuleLoader__.load({
                       changedN != null && changedN > 0
                         ? badge(`±${changedN}`, 'var(--dsw-alias-state-warn-primary)', `${changedN} ${t('git.files')}`)
                         : changedN === 0 ? badge('✓', 'var(--dsw-alias-state-success-primary)', t('git.clean')) : null),
+                    // 第二行：两个坐标系各自带标签——"跟踪谁"（同步轴）与"工作区怎么样"（变更轴），
+                    // 不再只露一个未跟踪数让人猜
                     h('div', { style: styles.meta },
-                      [st && st.ok ? st.upstream || t('git.noUpstream') : null,
-                       st && st.ok && st.untracked ? `${st.untracked} ${t('git.untracked')}` : null,
+                      [st && st.ok ? `${t('git.tracking')} ${st.upstream || t('git.noUpstream')}` : null,
+                       changedN != null
+                         ? changedN > 0 && st && st.ok
+                           ? `${changedN} ${t('git.files')}（${st.fileCounts.modified} ${t('git.f.modified')} · ${st.fileCounts.untracked} ${t('git.f.untracked')}${st.fileCounts.added ? ` · ${st.fileCounts.added} ${t('git.f.added')}` : ''}${st.fileCounts.deleted ? ` · ${st.fileCounts.deleted} ${t('git.f.deleted')}` : ''}）`
+                           : t('git.clean')
+                         : null,
                        gitPanel.fetching ? '⟳ 同步远端中…' : null].filter(Boolean).join(' · '))),
                   // 同步操作：pull 高亮（behind>0）、待提交区有内容 commit 高亮、ahead>0 push 高亮；
                   // fetch 移到「远端分支」区头右侧（语义更贴近）
                   h('div', { style: { display: 'flex', gap: 4, flexWrap: 'wrap', justifyContent: 'flex-end' } },
+                    // pull 只在确实落后时可用：与远端同步时它是空操作，禁用并说明原因，
+                    // 让「接下来该点哪个按钮」一眼可判（落后→更新，领先→推送，有暂存→提交）
                     h('button', {
                       style: { ...(behind > 0 ? { ...styles.btn, ...styles.btnRun } : styles.btn), fontSize: 10, padding: '2px 8px' },
-                      disabled: isBusy, title: t('git.confirm.pull'),
+                      disabled: isBusy || behind === 0,
+                      title: behind === 0 ? t('git.pullNone') : t('git.confirm.pull'),
                       onClick: () => requestGitAction('pull', gitPanel.id),
                     }, `⇣ ${t('git.pull')}${behind > 0 ? ` (${behind})` : ''}`),
                     h('button', {
