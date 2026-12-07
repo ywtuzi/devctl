@@ -43,7 +43,9 @@ DeepSeek Harness（DSH）的悬浮面板插件，是 [devctl](../README.md) 的 
 | `cordis.patch.yml` | 插入 `devctl-panel` 这一行 |
 | `core.js` | 定位并加载核心的公开接口（按顺序尝试 6 个位置） |
 | `index.js` | Host 半：注册 `/devctl-api/*`；读路径进程内走核心 API，写路径转 CLI |
-| `client.js` | Client 半：`__ModuleLoader__` 注册，渲染面板 / 控制台 / git 面板 |
+| `client.js` | Client 半：`__ModuleLoader__` 注册，渲染面板 / 控制台 / git 面板。顶部的 `__DEVCTL_LOGIC_BEGIN__/END__` 块是生成物，不要手改 |
+| `client-logic.js` | 面板纯逻辑（分组 / 时长 / 任务文案 / 搜索匹配），ESM，node 直接测试；`npm run client:sync` 内联进 `client.js`，CI 用 `client:check` 校验一致 |
+| `test/logic.mjs` | `client-logic.js` 的单元测试 |
 | `locale/*.json` | 插件管理器里显示的标题与描述 |
 | `icon.svg` | 插件图标 |
 | `test/` | 边界测试 + 核心定位测试 |

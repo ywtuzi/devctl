@@ -38,6 +38,9 @@ jobs:
       - name: Syntax check
         run: npm run check:syntax
 
+      - name: Client logic block in sync
+        run: npm run client:check
+
       - name: Core tests
         run: npm test
 
