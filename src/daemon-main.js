@@ -1,5 +1,5 @@
 // daemon 可测运行时：独立进程入口在 daemon.js，这里提供可注入依赖的 main(spec)。
-import { readFileSync, existsSync, openSync, writeSync, closeSync, unlinkSync } from 'node:fs'
+import { openSync, writeSync, closeSync } from 'node:fs'
 import { spawn } from 'node:child_process'
 import { makeDecoder, readRecord, writeRecord, processIdentity, killTree } from './runner.js'
 
@@ -12,23 +12,19 @@ export function parseSpecText(text) {
 }
 
 /**
- * 新协议通过 stdin 接收 spec；保留旧 specPath 仅用于兼容升级中的旧 CLI。
+ * spec 只通过 stdin 接收（`devctl-daemon --stdin`）。
+ *
+ * 旧的「写 .spec.json 文件再传路径」协议自 0.3.0 起不再产生（spec 含完整子进程环境，落盘就是
+ * 敏感信息泄露面），0.5.0 起不再接受：哪怕有人手工放一个 spec 文件进去也不会被执行。
+ * 历史残留的 .spec.json 由 gc / doctor --fix 清理。
  */
 export async function loadSpec({ argv = process.argv, stdin = process.stdin } = {}) {
-  const specPath = argv[2]
-  if (specPath === '--stdin') {
-    const chunks = []
-    for await (const chunk of stdin) chunks.push(chunk)
-    return parseSpecText(Buffer.concat(chunks).toString('utf8'))
+  if (argv[2] !== '--stdin') {
+    throw new Error('缺少 spec：spec 只能通过 stdin 传递（--stdin），不再接受文件路径')
   }
-  if (!specPath || !existsSync(specPath)) throw new Error('缺少 spec')
-  const parsed = parseSpecText(readFileSync(specPath, 'utf8'))
-  try {
-    unlinkSync(specPath)
-  } catch {
-    /* ignore */
-  }
-  return parsed
+  const chunks = []
+  for await (const chunk of stdin) chunks.push(chunk)
+  return parseSpecText(Buffer.concat(chunks).toString('utf8'))
 }
 
 /**

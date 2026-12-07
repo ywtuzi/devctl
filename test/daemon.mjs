@@ -1,13 +1,29 @@
 // daemon main(spec)：spec 损坏、日志打不开、spawn 失败、子进程早退。
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
-import { join } from 'node:path'
-import { main, parseSpecText } from '../src/daemon.js'
+import { Readable } from 'node:stream'
+import { writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { loadSpec, main, parseSpecText } from '../src/daemon.js'
 import { ensureState, readRecord, writeRecord } from '../src/runner.js'
 import { makeTmp, removeTmp } from './tmp.mjs'
 
 assert.throws(() => parseSpecText('{'), SyntaxError)
 assert.throws(() => parseSpecText('{}'), /缺少 runId/)
+
+// loadSpec：spec 只能走 stdin；文件路径协议（spec 含完整环境，落盘即泄露面）已退役
+{
+  const specFile = join(makeTmp('devctl-daemon-spec-'), 'x.spec.json')
+  writeFileSync(specFile, JSON.stringify({ runId: 'r', root: '/', logPath: '/x.log', cmd: 'node' }))
+  await assert.rejects(() => loadSpec({ argv: ['node', 'daemon.js', specFile] }), /stdin/)
+  await assert.rejects(() => loadSpec({ argv: ['node', 'daemon.js'] }), /stdin/)
+  const fromStdin = await loadSpec({
+    argv: ['node', 'daemon.js', '--stdin'],
+    stdin: Readable.from([Buffer.from('\uFEFF' + JSON.stringify({ runId: 'r', root: process.cwd(), logPath: 'l', cmd: 'node' }))]),
+  })
+  assert.equal(fromStdin.runId, 'r', 'stdin 协议应可用（并容忍 BOM）')
+  removeTmp(dirname(specFile))
+}
 
 const root = makeTmp('devctl-daemon-unit-')
 const spec = {
