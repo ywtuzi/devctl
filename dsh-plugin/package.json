@@ -1,6 +1,6 @@
 {
   "name": "dsh-devctl-panel",
-  "version": "2.2.0",
+  "version": "2.3.0",
   "private": true,
   "type": "module",
   "description": "工作区项目运行器面板：一键启动/打包前后端项目（devctl 的 DSH 前端）",
@@ -23,7 +23,7 @@
     "client:sync": "node ../scripts/sync-client-logic.mjs"
   },
   "peerDependencies": {
-    "@ywtuzi/devctl": "^0.5.0"
+    "@ywtuzi/devctl": "^0.6.0"
   },
   "peerDependenciesMeta": {
     "@ywtuzi/devctl": {

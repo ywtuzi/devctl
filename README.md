@@ -80,7 +80,7 @@ node /path/to/devctl/bin/devctl.js build my-api-service
 ## 当前发布状态
 
 - 新接手者先读 [HANDOFF.md](HANDOFF.md)。
-- Git tag：`devctl-v0.4.0`、`dsh-devctl-panel-v2.1.1`（下一个：`0.5.0` / `2.2.0`）；推 tag 后 CI 自动构建插件 bundle 并创建 GitHub Release
+- Git tag：`devctl-v0.4.0`、`dsh-devctl-panel-v2.1.1`、`devctl-v0.5.0`、`dsh-devctl-panel-v2.2.0`；推 tag 后 CI 自动构建插件 bundle 并创建 GitHub Release
   （附 bundle zip 与 release notes）。
 - 核心 npm 包名已规划为 `@ywtuzi/devctl`，`npm publish --dry-run` 已通过，但**尚未发布到 npm**。
 - 当前推荐直接从 Git 签出运行，或使用 `npm link` 本地链接；不需要 npm 账号。
@@ -396,8 +396,8 @@ npm run plugin:bundle          # 生成 dist/dsh-plugin（内含 vendor/ 核心�
 
 ## 路线图
 
-方向、优先级与验收标准见 [ROADMAP.md](ROADMAP.md)。当前基线：`@ywtuzi/devctl 0.5.0`（API v1）+
-`dsh-devctl-panel v2.2.0`。npm registry 发布仍待账号与凭据。
+方向、优先级与验收标准见 [ROADMAP.md](ROADMAP.md)。当前基线：`@ywtuzi/devctl 0.6.0`（API v1）+
+`dsh-devctl-panel v2.3.0`。npm registry 发布仍待账号与凭据。
 
 ## 测试
 

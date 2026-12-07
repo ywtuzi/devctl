@@ -3,42 +3,47 @@
 本仓有两个独立发版的项目：核心 `devctl` 与 DSH 面板插件 `dsh-devctl-panel`。
 版本号互不同步：插件只承诺核心的 `API_VERSION`（见 `src/api.js`）。
 
-## dsh-devctl-panel Unreleased
+## devctl 0.6.0 — 2026-12-07
+
+### Added
+
+- `gitCommitFiles(sha)`：某提交改了哪些文件（numstat）。`--first-parent` 口径——合并提交默认的组合差异
+  几乎总是空清单，与第一父提交比才是「这次合并带进来了什么」。
+- `gitShowFile(sha, path)`：单文件在某提交里的 unified diff，同样 `--first-parent`（实测一个 +1 −51 的文件
+  在合并提交上默认 `git show` 为 0 行）。
+- `isSafeSha`：sha 只认 7–40 位十六进制，彻底排除选项注入。以上均经 `src/api.js` 公开（API v1 新增导出）。
 
 ### Fixed
 
-- git 面板的变更树把整个未跟踪目录当成一个不可展开的"文件"（`git status -unormal` 只报一条
-  `?? dir/`）：改为 `-uall` 逐文件列出，并用 fs 给未跟踪文件补行数（新文件 = 全是新增行；
-  二进制 / 超 512KB / 超 300 个文件不算）。实测一个显示为 `U +1` 的目录背后是 13 个文件、约 1900 行。
+- `gitStatusDetail` 改用 `git status -uall`：未跟踪目录逐文件列出，不再把整个目录报成一条 `?? dir/`；
+  `gitSnapshot` 用 fs 给未跟踪文件补行数（新文件 = 全是新增行；二进制 / >512KB / >300 文件不算）。
+  实测一个显示为 `U +1` 的目录背后是 13 个文件、约 1900 行。
+- 守护 / 构建收尾不再把 stop 写下的 `stale` 覆盖成 `failed` / `exited`（与 `stopped` 同为终态）。
+
+## dsh-devctl-panel 2.3.0 — 2026-12-07
+
+### Added
+
+- 提交记录可展开：点提交行 → 该提交改了哪些文件（含 +N −M），点文件 → 该提交内的差异（复用 diff 抽屉，
+  标题带 `@ sha`）。新增 `/git-commit` 路由，`/git-diff` 支持 `rev`；sha 形状校验在路由层，非法直接 400。
+- 变更树按状态过滤：点状态 chip 或文件行的状态字母 = 只看该状态（可多选，再点取消，`× 清除过滤` 复位）；
+  头部与 chip 的计数始终是总数，树头显示 `显示 N / 总 M`。
+- git 详情客户端内存缓存：重开同一项目先用上次快照渲染（头部标「同步中」），数据到了整体替换，
+  消掉每次打开约 1 秒的空白。
+- 键盘：提交框 `Ctrl/Cmd+Enter` 提交、`Esc` 取消（裸 Enter 保留换行）；git 面板内 `Esc` 逐层退出。
 
 ### Fixed
 
 - **停止被 CLI 拒绝时面板仍报「已停止」**：服务端对 `/stop` 的 CLI 结果原样透传，身份无法校验的拒绝
   （`stopped: false`）也是 HTTP 200，客户端此前只看状态码。现在解析 `results`：拒绝 → 错误提示并给出
   手动处理命令（`taskkill /PID n /T /F` / `kill -9 n`）；`stopWarning` → 附带警告文案。三处停止按钮共用
-  一个 `stopRec`。起因：今早旧版守护拉起的 run 没有 `pidIdentity`，点停止后进程树全部存活、端口一直被占。
-- 守护 / 构建收尾不再把 stop 写下的 `stale` 覆盖成 `failed` / `exited`（与 `stopped` 同为终态）。
-
-### Added
-
-- 提交记录可展开：点提交行 → 该提交改了哪些文件（含 +N −M），点文件 → 在该提交里的差异（复用 diff 抽屉，
-  标题带 `@ sha`）。核心新增 `gitCommitFiles(sha)`（`--first-parent`，合并提交也能列出带进来的文件）与
-  `gitShowFile(sha, path)`，经 `api.js` 公开；插件新增 `/git-commit` 路由，`/git-diff` 支持 `rev`。
-  sha 只认 7–40 位十六进制（`isSafeSha`），路由层直接拒绝选项注入。
-- 键盘：提交框 `Ctrl/Cmd+Enter` 提交、`Esc` 取消（裸 Enter 保留换行）；git 面板内 `Esc` 逐层退出
-  （diff 抽屉 → 提交草稿 → 面板）。
-- 变更树按状态过滤：点顶部的状态 chip 或文件行的状态字母 = 只看该状态（可多选，再点取消，
-  `× 清除过滤` 复位）；头部与 chip 的计数始终是总数，树头显示 `显示 N / 总 M`。
-- git 详情客户端内存缓存：重开同一项目先用上次快照渲染（头部标"同步中"），数据到了整体替换，
-  消掉每次打开约 1 秒的空白。
+  一个 `stopRec`。起因：旧版守护拉起的 run 没有 `pidIdentity`，点停止后进程树全部存活、端口一直被占。
+- 合并提交里点文件看不到 diff（核心 `gitShowFile` 口径修复，见 0.6.0）。
 
 ### Changed
 
-- git 面板头部第二行改为带标签的完整口径：`跟踪 origin/main · 21 变更文件（8 修改 · 13 未跟踪）`，
-  不再只露一个未跟踪数。
-- 「更新 (pull)」在已与远端同步时禁用并提示原因；接下来该点哪个按钮（落后→更新 / 领先→推送 /
-  有暂存→提交）一眼可判。
-
+- git 面板头部第二行改为带标签的完整口径：`跟踪 origin/main · 21 变更文件（8 修改 · 13 未跟踪）`。
+- 「更新 (pull)」在已与远端同步时禁用并提示原因；接下来该点哪个按钮一眼可判。
 ## devctl 0.5.0 — 2026-12-07
 
 ### Added
