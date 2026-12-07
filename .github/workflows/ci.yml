@@ -100,16 +100,24 @@ jobs:
           if-no-files-found: error
 
       # Actions 自带 GITHUB_TOKEN，建 Release 不需要维护者本机登录 gh / API。
-      # 同一提交的两个 tag（devctl-vX / dsh-devctl-panel-vY）各建一个 Release，notes 相同。
+      # 同一提交的两个 tag 各建一个 Release，notes 相同；但 bundle zip 只附在插件自己的 tag
+      # （dsh-devctl-panel-v*）上：核心是 npm 包不走附件分发，同一份 zip 挂两遍只会让人下载错。
+      # zip 名用插件 package.json 的版本，而不是 tag 名（tag 名拼出来是 dsh-devctl-panel-devctl-vX.zip）。
       - name: Package plugin bundle
+        if: startsWith(github.ref_name, 'dsh-devctl-panel-')
         run: |
-          cd dist && zip -qr "../dsh-devctl-panel-${{ github.ref_name }}.zip" dsh-plugin && cd ..
+          VERSION=$(node -p "require('./dsh-plugin/package.json').version")
+          cd dist && zip -qr "../dsh-devctl-panel-${VERSION}.zip" dsh-plugin && cd ..
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          ASSETS=()
+          if [[ "${{ github.ref_name }}" == dsh-devctl-panel-* ]]; then
+            ASSETS+=(dsh-devctl-panel-*.zip)
+          fi
           gh release create "${{ github.ref_name }}" \
             --title "${{ github.ref_name }}" \
             --notes-file release-notes.md \
             --verify-tag \
-            "dsh-devctl-panel-${{ github.ref_name }}.zip"
+            "${ASSETS[@]}"
