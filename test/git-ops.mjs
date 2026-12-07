@@ -174,6 +174,25 @@ try {
   assert.equal(showNone.out, '', '且输出为空')
   assert.equal((await gitShowFile(a, '-x', 'c.txt')).ok, false, '非法 sha 必须拒绝')
 
+  // 真正的合并提交（两个父节点；前面的合并都是快进）：组合差异对几乎所有文件为空，
+  // 必须按第一父提交比，文件清单与单文件 diff 才有内容且口径一致
+  shIn(a, 'switch', '-q', '-c', 'side', 'main~1')
+  writeFileSync(join(a, 'side.txt'), 'from-side\n')
+  commitAll(a, 'side-1')
+  assert.equal((await gitSwitch(a, 'main')).ok, true)
+  writeFileSync(join(a, 'main-only.txt'), 'on-main\n')
+  commitAll(a, 'main-after')
+  const mr = await gitMerge(a, 'side')
+  assert.equal(mr.ok, true, '两侧改不同文件应干净合并: ' + mr.err)
+  const mergeSha = shIn(a, 'rev-parse', '--short=7', 'main')
+  assert.equal(shIn(a, 'rev-list', '--parents', '-n', '1', 'main').split(' ').length, 3, 'main 顶端应是合并提交')
+  const mFiles = await gitCommitFiles(a, mergeSha)
+  ok('合并提交 --first-parent 清单含带进来的 side.txt', mFiles.ok && mFiles.files.some((f) => f.path === 'side.txt'))
+  const mShow = await gitShowFile(a, mergeSha, 'side.txt')
+  ok('合并提交单文件 diff 非空（默认组合差异会是空）', mShow.ok && mShow.out.includes('+from-side'))
+  const mShowMain = await gitShowFile(a, mergeSha, 'main-only.txt')
+  ok('合并提交里第一父侧已有的文件无差异', mShowMain.ok && mShowMain.out === '')
+
   console.log('git-ops.mjs OK')
 } finally {
   removeTmp(tmp)
