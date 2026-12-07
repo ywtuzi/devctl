@@ -1,6 +1,6 @@
 {
   "name": "@ywtuzi/devctl",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "多仓工作区项目运行器：扫描识别前后端项目，统一 run / build / debug，CLI 与 AI agent / 编辑器插件共用一套项目注册表与编程接口",
   "license": "MIT",
   "author": "ywtuzi",

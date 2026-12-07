@@ -1,10 +1,10 @@
 # devctl 交接说明
 
-> 更新时间：2026-12-06（Asia/Shanghai）
+> 更新时间：2026-12-07（Asia/Shanghai）
 >
 > 当前分支：`main`，同步 `origin/main`，工作区应为干净状态。
 >
-> P0 与 P1 已完成；不要重写已有 tag，先决定下一次版本发布。
+> P0 与 P1 已完成，核心 0.4.0 / 插件 2.1.1 的发版提交已合入；合并后在 main 上打 tag。
 
 ## 一眼现状
 
@@ -12,12 +12,12 @@
 - GitHub：<https://github.com/ywtuzi/devctl>
 - 远端：SSH，`git@github.com:ywtuzi/devctl.git`
 - 核心 npm 包名：`@ywtuzi/devctl`
-- 当前 `package.json` 版本：`0.3.0`
-- 插件版本：`dsh-devctl-panel@2.1.0`
+- 当前 `package.json` 版本：`0.4.0`
+- 插件版本：`dsh-devctl-panel@2.1.1`
 - `API_VERSION`：`1`
 - npm registry：**尚未发布**，当前维护者没有 npm 账号
-- 代码版本与发布 tag 有差异：P1 已合并 main，但版本号仍为 `0.3.0`，改动在
-  [CHANGELOG.md](CHANGELOG.md) 的 `Unreleased`
+- 0.4.0 / 2.1.1 收进了 P1 全部改动与三处修复（运行记录读竞争、测试临时目录清理、面板工作区根推导），
+  见 [CHANGELOG.md](CHANGELOG.md)；`Unreleased` 已清空
 
 ## 已有 tag 与 CI
 

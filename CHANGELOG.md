@@ -3,7 +3,7 @@
 本仓有两个独立发版的项目：核心 `devctl` 与 DSH 面板插件 `dsh-devctl-panel`。
 版本号互不同步：插件只承诺核心的 `API_VERSION`（见 `src/api.js`）。
 
-## Unreleased
+## devctl 0.4.0 — 2026-12-07
 
 ### Added
 
@@ -71,7 +71,7 @@
 - Linux/macOS worktree 的 `.git` 文件改为按 `path.isAbsolute()` 判断绝对路径；
   修复 POSIX 绝对 gitdir 被错误拼成相对路径、分支速览返回 null。
 
-## dsh-devctl-panel Unreleased
+## dsh-devctl-panel 2.1.1 — 2026-12-07
 
 ### Fixed
 

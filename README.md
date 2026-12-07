@@ -395,8 +395,8 @@ npm run plugin:bundle          # 生成 dist/dsh-plugin（内含 vendor/ 核心�
 
 ## 路线图
 
-方向、优先级与验收标准见 [ROADMAP.md](ROADMAP.md)。当前基线：`@ywtuzi/devctl 0.3.0`（API v1）+
-`dsh-devctl-panel v2.1.0`。代码版本已打 tag；npm registry 发布仍待账号与凭据。
+方向、优先级与验收标准见 [ROADMAP.md](ROADMAP.md)。当前基线：`@ywtuzi/devctl 0.4.0`（API v1）+
+`dsh-devctl-panel v2.1.1`。npm registry 发布仍待账号与凭据。
 
 ## 测试
 
