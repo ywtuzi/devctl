@@ -221,6 +221,8 @@ window.__ModuleLoader__.load({
   color: var(--dsw-alias-state-warn-primary) !important;
 }
 .devctl-chip.is-selected { border-color: var(--dsw-alias-brand-primary) !important; }
+/* 变更树的状态字母：可点 = 按该状态过滤 */
+.devctl-letter:hover { background: var(--dsw-alias-bg-layer-2) !important; }
 /* git 分支行（GitLens 式列表）：hover 才出现操作提示 */
 .devctl-git-item { outline: none; text-align: left; width: 100%; background: transparent; }
 .devctl-git-item:hover { background: var(--dsw-alias-bg-layer-2) !important; }
@@ -367,6 +369,8 @@ window.__ModuleLoader__.load({
           'git.historyEmpty': '（没有提交记录）',
           'git.noUpstream': '未跟踪远端',
     'git.tracking': '跟踪',
+    'git.filterBy': '只看',
+    'git.filterClear': '清除过滤',
     'git.pullNone': '已与远端同步，没有新提交可拉取',
           'git.detached': 'detached HEAD',
           'git.nonGit': '该目录不是 git 仓库',
@@ -511,6 +515,8 @@ window.__ModuleLoader__.load({
           'git.historyEmpty': '(no commits)',
           'git.noUpstream': 'no upstream',
     'git.tracking': 'tracking',
+    'git.filterBy': 'Show only',
+    'git.filterClear': 'Clear filter',
     'git.pullNone': 'Up to date with remote, nothing to pull',
           'git.detached': 'detached HEAD',
           'git.nonGit': 'not a git repository',
@@ -630,6 +636,10 @@ window.__ModuleLoader__.load({
           // git 面板里的变更文件清单展开状态（按项目 id 记，切项目互不影响）
           // null = 未表态：有变更时自动展开；用户点徽标后固定为显式选择
           const [gitShowFiles, setGitShowFiles] = useState(null)
+          // 变更树按状态过滤（点 chip 或文件行的状态字母切换；空 = 不过滤）
+          const [gitStateFilter, setGitStateFilter] = useState(() => new Set())
+          // git 详情的客户端内存缓存：重开同一项目先用上次数据渲染，再静默刷新，消掉 1s 空白
+          const gitDetailMem = useRef(new Map())
           // commit 起草层：{ id, msg } —— 提交信息必须用户显式输入，面板不做任何自动提交
           const [gitCommitDraft, setGitCommitDraft] = useState(null)
           // 文件树目录折叠状态（Set<目录全路径>）
@@ -1221,9 +1231,18 @@ window.__ModuleLoader__.load({
             setGitLogs({})
             // 变更文件清单：null = 未表态，随数据自动决定（有变更默认展开）
             setGitShowFiles(null)
-            setGitPanel({ id, loading: true, data: null, error: null })
+            setGitStateFilter(new Set())
+            const cached = gitDetailMem.current.get(id)
+            if (cached) {
+              // 先用上次快照占位（fetching 让头部显示"同步中"），下面同一次请求到了再整体替换；
+              // 首次打开没有缓存，走完整 loading 路径
+              setGitPanel({ id, loading: false, data: cached, error: null, fetching: true })
+            } else {
+              setGitPanel({ id, loading: true, data: null, error: null })
+            }
             try {
               const d = await call(`/git-detail?id=${encodeURIComponent(id)}`)
+              gitDetailMem.current.set(id, d)
               setGitPanel((g) => (g && g.id === id ? { ...g, loading: false, data: d } : g))
               if (d && d.status && d.status.ok) {
                 setGitKnown((k) => ({ ...k, [id]: d.status }))
@@ -1256,6 +1275,7 @@ window.__ModuleLoader__.load({
           const refreshGitDetail = useCallback(async (id) => {
             try {
               const d = await call(`/git-detail?id=${encodeURIComponent(id)}`)
+              gitDetailMem.current.set(id, d)
               setGitPanel((g) => (g && g.id === id ? { ...g, data: d, error: null } : g))
               if (d && d.status && d.status.ok) {
                 setGitKnown((k) => ({ ...k, [id]: d.status }))
@@ -1404,8 +1424,17 @@ window.__ModuleLoader__.load({
             // 变更清单展开态：null=未表态（默认展开），点徽标后为显式 true/false
             const showFiles = gitShowFiles === null ? true : gitShowFiles
             const allFiles = st && st.ok && st.files ? st.files : []
-            const stagedFiles = allFiles.filter((f) => f.staged)
-            const unstagedFiles = allFiles.filter((f) => !f.staged)
+            // 状态过滤（点 chip / 状态字母切换）：只影响树的两组，头部与 chip 的计数始终是总数
+            const stateFilter = gitStateFilter
+            const shownFiles = stateFilter.size ? allFiles.filter((f) => stateFilter.has(f.state)) : allFiles
+            const toggleStateFilter = (state) => setGitStateFilter((s) => {
+              const m = new Set(s)
+              if (m.has(state)) m.delete(state)
+              else m.add(state)
+              return m
+            })
+            const stagedFiles = shownFiles.filter((f) => f.staged)
+            const unstagedFiles = shownFiles.filter((f) => !f.staged)
             // hero 徽标口径 = 下方变更树口径：files 清单总数（含未跟踪），不再用 dirty（staged+modified，不含未跟踪），
             // 否则顶部 ±15 和树里 16 变更文件 两个数字打架
             const changedN = st && st.ok ? allFiles.length : dirty
@@ -1555,8 +1584,10 @@ window.__ModuleLoader__.load({
                   h('span', { style: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', color: f.state === 'conflict' || f.state === 'deleted' ? color : 'inherit' } }, name),
                   // 状态字母列：M/A/D/R/C/U/!（与顶部徽标、ⓘ 图例同一套）
                   h('span', {
-                    style: { width: 14, flexShrink: 0, textAlign: 'center', fontSize: 10, fontWeight: 700, color, fontFamily: 'ui-monospace, Consolas, monospace' },
-                    title: t('git.f.' + f.state),
+                    className: 'devctl-letter',
+                    style: { width: 14, flexShrink: 0, textAlign: 'center', fontSize: 10, fontWeight: 700, color, fontFamily: 'ui-monospace, Consolas, monospace', cursor: 'pointer', borderRadius: 3, background: stateFilter.has(f.state) ? 'color-mix(in srgb, ' + color + ' 28%, transparent)' : 'transparent' },
+                    title: `${t('git.f.' + f.state)} · ${t('git.filterBy')} ${t('git.f.' + f.state)}`,
+                    onClick: (e) => { e.stopPropagation(); toggleStateFilter(f.state) },
                   }, STATE_LETTER[f.state] || '?'),
                   // 行数统计（numstat，来自 git-detail 同批数据）；二进制/无数据走同宽占位
                   !s
@@ -1849,7 +1880,9 @@ window.__ModuleLoader__.load({
                         onClick: () => setGitShowFiles(!showFiles),
                       },
                         h('span', { style: { fontSize: 9, color: 'var(--dsw-alias-label-secondary)' } }, showFiles ? '▾' : '▸'),
-                        `${st.files.length}${st.filesTruncated ? '+' : ''} ${t('git.files')}`),
+                        stateFilter.size
+                          ? `${shownFiles.length} / ${st.files.length}${st.filesTruncated ? '+' : ''} ${t('git.files')}`
+                          : `${st.files.length}${st.filesTruncated ? '+' : ''} ${t('git.files')}`),
                       (() => {
                         const fc = st.fileCounts || {}
                         const cnt = { conflict: fc.conflict || 0, added: fc.added || 0, modified: fc.modified || 0, deleted: fc.deleted || 0, renamed: (fc.renamed || 0) + (fc.copied || 0), untracked: st.untracked || 0 }
@@ -1862,19 +1895,32 @@ window.__ModuleLoader__.load({
                           ['untracked', 'var(--dsw-alias-label-secondary)'],
                         ]
                           .filter(([k]) => cnt[k] > 0)
-                          .map(([k, color]) =>
-                            h('span', {
+                          .map(([k, color]) => {
+                            const on = stateFilter.has(k)
+                            return h('button', {
                               key: k,
+                              className: 'devctl-chip',
                               style: {
                                 display: 'inline-flex', alignItems: 'center', gap: 4, padding: '0 7px 0 5px', borderRadius: 999,
-                                fontSize: 10, fontWeight: 600, lineHeight: '16px', color,
-                                background: `color-mix(in srgb, ${color} 10%, transparent)`,
-                                border: `1px solid color-mix(in srgb, ${color} 30%, transparent)`,
+                                fontSize: 10, fontWeight: 600, lineHeight: '16px', color, cursor: 'pointer',
+                                background: on ? `color-mix(in srgb, ${color} 28%, transparent)` : `color-mix(in srgb, ${color} 10%, transparent)`,
+                                border: `1px solid color-mix(in srgb, ${color} ${on ? 70 : 30}%, transparent)`,
                               },
-                              title: t('git.f.' + k),
+                              title: on ? `${t('git.filterClear')}：${t('git.f.' + k)}` : `${t('git.filterBy')} ${t('git.f.' + k)}`,
+                              onClick: () => toggleStateFilter(k),
                             },
                               h('span', { style: { fontFamily: 'ui-monospace, Consolas, monospace', fontWeight: 700 } }, STATE_LETTER[k] || '?'),
-                              `${t('git.f.' + k)} ${cnt[k]}`))
+                              `${t('git.f.' + k)} ${cnt[k]}`)
+                          })
+                          .concat(stateFilter.size
+                            ? [h('button', {
+                                key: 'clear',
+                                className: 'devctl-chip',
+                                style: { display: 'inline-flex', alignItems: 'center', padding: '0 7px', borderRadius: 999, fontSize: 10, lineHeight: '16px', cursor: 'pointer', color: 'var(--dsw-alias-label-secondary)', background: 'transparent', border: '1px dashed var(--dsw-alias-border-l2)' },
+                                title: t('git.filterClear'),
+                                onClick: () => setGitStateFilter(new Set()),
+                              }, `× ${t('git.filterClear')}`)]
+                            : [])
                       })(),
                       // 状态图例：悬浮显示完整对照表（含目录计数说明），零渲染开销
                       h('button', {
