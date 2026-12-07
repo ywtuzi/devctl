@@ -641,6 +641,28 @@ export function apply(ctx, config) {
         return send(res, 200, { id, ...value })
       }
 
+      // 提交记录展开：某个提交改了哪些文件（只读，sha 形状校验防选项注入）
+      if (action === 'git-commit' && method === 'GET') {
+        const id = url.searchParams.get('id')
+        const sha = url.searchParams.get('sha')
+        if (!api.isSafeProjectId(id)) return send(res, 400, { error: '非法 id' })
+        if (!api.isSafeSha(sha)) return send(res, 400, { error: '非法 sha' })
+        const { projects } = await getScan(root, api)
+        const project = projects.find((p) => p.id === id)
+        if (!project) return send(res, 404, { error: `项目不存在: ${id}` })
+        const key = `${root}|${id}|${sha}`
+        let value = gitLogGet(key)
+        if (!value) {
+          try {
+            value = await api.gitCommitFiles(project.absPath, sha)
+          } catch (e) {
+            return send(res, 500, { error: String((e && e.message) || e) })
+          }
+          gitLogSet(key, value)
+        }
+        return send(res, 200, { id, sha, ...value })
+      }
+
       if (action === 'git-log' && method === 'GET') {
         const id = url.searchParams.get('id')
         const branch = url.searchParams.get('branch')
@@ -670,8 +692,11 @@ export function apply(ctx, config) {
         const rel = api.normalizeRepoPath(url.searchParams.get('path'))
         const staged = url.searchParams.get('staged') === '1'
         const untracked = url.searchParams.get('untracked') === '1'
+        // rev：看某个提交里该文件的差异（提交记录展开 → 点文件）
+        const rev = url.searchParams.get('rev')
         if (!api.isSafeProjectId(id)) return send(res, 400, { error: '非法 id' })
         if (!rel) return send(res, 400, { error: '非法 path' })
+        if (rev && !api.isSafeSha(rev)) return send(res, 400, { error: '非法 rev' })
 
         const { projects } = await getScan(root, api)
         const project = projects.find((p) => p.id === id)
@@ -683,6 +708,11 @@ export function apply(ctx, config) {
         }
         try {
           if (untracked) return send(res, 200, await api.gitDiffUntracked(project.absPath, rel))
+          if (rev) {
+            const s = await api.gitShowFile(project.absPath, rev, rel)
+            if (!s.ok) return send(res, 200, { path: rel, rev, error: s.err || 'git show 失败' })
+            return send(res, 200, { path: rel, rev, unified: s.out, truncated: s.out.length > 400 * 1024 })
+          }
           const r = await api.gitDiffFile(project.absPath, rel, { staged })
           if (!r.ok) return send(res, 200, { path: rel, error: r.err || 'git diff 失败' })
           return send(res, 200, { path: rel, staged, unified: r.out, truncated: r.out.length > 400 * 1024 })

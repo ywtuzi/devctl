@@ -484,6 +484,33 @@ export async function gitDiffFile(absPath, path, { staged = false } = {}) {
   ], 30000)
 }
 
+/** 提交 sha：7–40 位十六进制。只认这个形状，彻底排除选项注入（'-xxx'）与 NUL。 */
+export function isSafeSha(sha) {
+  return typeof sha === 'string' && /^[0-9a-f]{7,40}$/.test(sha)
+}
+
+/**
+ * 某个提交里改了哪些文件（numstat 行数）。面板的提交记录展开用。
+ * --format= 只留 numstat；--find-renames 让重命名按新路径归并（parseNumstat 处理）。
+ * --first-parent：合并提交默认走组合差异、几乎总是空清单；与第一父提交比才是"这次合并带进来了什么"。
+ */
+export async function gitCommitFiles(absPath, sha) {
+  if (!isSafeSha(sha)) return { ok: false, error: 'invalid sha' }
+  const r = await git(absPath, ['show', '--numstat', '--format=', '--no-color', '--find-renames', '--first-parent', sha, '--'], 30000)
+  if (!r.ok) return { ok: false, error: r.err }
+  const files = Object.entries(parseNumstat(r.out)).map(([path, s]) => ({ path, add: s.add, del: s.del }))
+  return { ok: true, files }
+}
+
+/**
+ * 单文件在某个提交里的 unified diff（git show <sha> -- path）。
+ * 合并提交默认走 --cc 组合差异；没有 textual 变化的文件返回空输出，面板按"无文本差异"展示。
+ */
+export async function gitShowFile(absPath, sha, path) {
+  if (!isSafeSha(sha)) return { ok: false, error: 'invalid sha' }
+  return git(absPath, ['show', '--no-color', '--unified=3', sha, '--', path], 30000)
+}
+
 /* ------------------------------ numstat：行数统计 ------------------------------ */
 
 /** numstat 第三列的重命名形态归一到新路径：`a => b`、`dir/{o => n}.js` */

@@ -7,6 +7,9 @@ import { join } from 'node:path'
 import {
   untrackedNumstat,
   gitSnapshot,
+  isSafeSha,
+  gitCommitFiles,
+  gitShowFile,
   gitFetch,
   gitPull,
   gitPush,
@@ -147,6 +150,29 @@ try {
   const snap = await gitSnapshot(a)
   ok('gitSnapshot 把未跟踪行数并进 numstat.worktree', snap.numstat.worktree['newdir/one.txt']?.add === 3)
   shIn(a, 'clean', '-fdq')
+
+  // 提交内文件清单 + 单文件在该提交的 diff（提交记录展开 → 点文件）
+  assert.equal(isSafeSha('abc1234'), true)
+  assert.equal(isSafeSha('a'.repeat(40)), true)
+  for (const bad of ['abc', 'abc123', '-abc123', 'abc123 --upload-pack=x', 'ABCDEF9', '', null, 123]) assert.equal(isSafeSha(bad), false, 'isSafeSha 应拒绝: ' + String(bad))
+  // main 顶端是 ahead-2（ahead-of-upstream 的合并是快进），commit-all 在 main^^
+  const sha = shIn(a, 'rev-parse', '--short=7', 'main')
+  const shaPrev = shIn(a, 'rev-parse', '--short=7', 'main^^')
+  const cfPrev = await gitCommitFiles(a, shaPrev)
+  assert.equal(cfPrev.ok, true, cfPrev.err)
+  ok('提交内文件清单含 c.txt / d.txt', ['c.txt', 'd.txt'].every((p) => cfPrev.files.some((f) => f.path === p)))
+  ok('行数正确', cfPrev.files.find((f) => f.path === 'c.txt')?.add === 1)
+  const cf = await gitCommitFiles(a, sha)
+  assert.equal(cf.ok, true, cf.err)
+  ok('最新提交只含它改的文件', cf.files.length === 1 && cf.files[0].path === 'e.txt')
+  assert.equal((await gitCommitFiles(a, '--all')).ok, false, '非法 sha 必须拒绝')
+  const show = await gitShowFile(a, shaPrev, 'c.txt')
+  assert.equal(show.ok, true, show.err)
+  ok('git show 带出新增行', show.out.includes('+staged-me') && show.out.includes('@@'))
+  const showNone = await gitShowFile(a, sha, 'c.txt')
+  assert.equal(showNone.ok, true, '该提交没改的文件：git 不报错')
+  assert.equal(showNone.out, '', '且输出为空')
+  assert.equal((await gitShowFile(a, '-x', 'c.txt')).ok, false, '非法 sha 必须拒绝')
 
   console.log('git-ops.mjs OK')
 } finally {

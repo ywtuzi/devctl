@@ -195,6 +195,17 @@ try {
 
   r = await request('/git-diff?id=web&path=../outside.txt', { headers: { cookie } })
   assert.equal(r.status, 400)
+  // 提交展开 / 带 rev 的 diff：sha 形状校验在路由层（防选项注入），非法直接 400，不碰 git
+  r = await request('/git-commit?id=web&sha=--upload-pack=x', { headers: { cookie } })
+  assert.equal(r.status, 400)
+  r = await request('/git-commit?id=web&sha=abc', { headers: { cookie } })
+  assert.equal(r.status, 400)
+  r = await request('/git-diff?id=web&path=package.json&rev=-abc1234', { headers: { cookie } })
+  assert.equal(r.status, 400)
+  r = await request('/git-commit?id=web&sha=0123abcd', { headers: { cookie } })
+  // 合法形状但 fixture 仓没有这个对象：核心返回 ok=false → 200 + error（不泄漏为 500）
+  assert.equal(r.status, 200)
+  assert.equal(r.data.ok, false)
 
   // 5b) /config 诊断字段：宿主工作目录 + root 来源必须可见（排查"根算错"时靠它定位是哪一级推出的）
   r = await request('/config', { headers: { cookie } })
