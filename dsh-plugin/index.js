@@ -673,26 +673,23 @@ export function apply(ctx, config) {
       if (action === 'git-detail' && method === 'GET') {
         const id = url.searchParams.get('id')
         if (!api.isSafeProjectId(id)) return send(res, 400, { error: '非法 id' })
-        const tScan = Date.now()
         const { projects } = await getScan(root, api)
-        const scanMs = Date.now() - tScan
         const project = projects.find((p) => p.id === id)
         if (!project) return send(res, 404, { error: `项目不存在: ${id}` })
 
         const key = `${root}|${id}`
-        const cached = Boolean(gitDetailGet(key))
         let value = gitDetailGet(key)
         if (!value) {
-          // status / branches / numstat 三次 spawn 并行：墙钟 ≈ 最慢的那条；timings 随响应返回供诊断
+          // status / branches / numstat 三次 spawn 并行：墙钟 ≈ 最慢的那条
           try {
             const snap = await api.gitSnapshot(project.absPath)
-            value = { absPath: project.absPath, status: snap.status, branches: snap.branches, numstat: snap.numstat, timings: snap.timings || null }
+            value = { absPath: project.absPath, status: snap.status, branches: snap.branches, numstat: snap.numstat }
             gitDetailSet(key, value)
           } catch (e) {
             return send(res, 500, { error: String((e && e.message) || e) })
           }
         }
-        return send(res, 200, { id, ...value, timings: value.timings ? { scanMs, ...value.timings } : null, fromCache: cached })
+        return send(res, 200, { id, ...value })
       }
 
       // 提交记录展开：某个提交改了哪些文件（只读，sha 形状校验防选项注入）
