@@ -1,14 +1,15 @@
 # devctl 交接说明
 
-> 更新时间：2026-12-07（Asia/Shanghai）
+> 更新时间：2026-12-08（Asia/Shanghai）
 >
-> 当前分支：`main`，同步 `origin/main`，工作区应为干净状态。
+> 当前分支：`release/0.6.0`，领先 `main` 若干提交，与 `origin/release/0.6.0` 同步；合并回 `main` 后工作区应为干净状态。
 >
-> P0 与 P1 已完成，0.5.0 / 2.2.0 已打 tag；0.6.0 / 2.3.0（git 面板大改 + stop 反馈）发版提交待合并后打 tag。
+> P0 与 P1 已完成，0.5.0 / 2.2.0 已打 tag；0.6.0 / 2.3.0（git 面板大改 + stop 反馈 + 悬浮按钮重做）已在 `release/0.6.0` 上定稿，
+> 待 PR 合并到 `main` 后打 tag。
 
 ## 一眼现状
 
-- 本地仓库：`D:\Programming\GitClone\.review\devctl`
+- 本地仓库：`D:\gitClone\devctl`
 - GitHub：<https://github.com/ywtuzi/devctl>
 - 远端：SSH，`git@github.com:ywtuzi/devctl.git`
 - 核心 npm 包名：`@ywtuzi/devctl`
@@ -22,12 +23,11 @@
 
 ## 已有 tag 与 CI
 
-- `devctl-v0.3.0`：指向 `0dac917`
-- `dsh-devctl-panel-v2.1.0`：指向 `0dac917`
-- P1 合并后的 main：`84abd7e`
-- 最新已验证 main CI：<https://github.com/ywtuzi/devctl/actions/runs/47656363889>
-- Windows 与 Ubuntu 均通过
-- 两个 v0.3.0 tag 均通过 CI，并生成了 plugin bundle 和 release notes artifact
+- 已推送的 tag：`devctl-v0.2.0` … `devctl-v0.5.0`、`dsh-devctl-panel-v2.0.0` … `dsh-devctl-panel-v2.2.0`
+- `main` 当前顶端：`ac6432f`（PR #5 `feature/git-panel-ux`）
+- `release/0.6.0` 顶端：`9887a9b`，本地 `npm test` / `plugin:test` / `client:check` / `release:check:tag` 全部通过
+- 待打 tag：`devctl-v0.6.0`、`dsh-devctl-panel-v2.3.0`（合并后在 `main` 上打）
+- 历史参考：P1 合并后的 main `84abd7e`，当时 CI <https://github.com/ywtuzi/devctl/actions/runs/47656363889>，Windows 与 Ubuntu 均通过
 
 ## 已完成范围
 
@@ -55,7 +55,7 @@
 ## 当前验证命令
 
 ```powershell
-cd D:\Programming\GitClone\.review\devctl
+cd D:\gitClone\devctl
 npm test
 npm run plugin:test
 npm run release:check
@@ -75,20 +75,16 @@ git diff --check
 - npm 未登录且没有 npm 账号，因此不能执行正式 `npm publish`。
 - 不能为了发版修改或重推已有 tag。
 
-## 明日接手顺序
+## 接手顺序
 
 1. 先读本文件、[README.md](README.md)、[ROADMAP.md](ROADMAP.md) 和
    [CHANGELOG.md](CHANGELOG.md)。
-2. 运行 `git status`、`npm test`、`npm run plugin:test`，确认 main 与 CI 基线。
-3. 决定是否按路线图发布核心 `0.4.0`。P1 主要改核心，插件没有功能改动，
-   可保持 `dsh-devctl-panel@2.1.0`。
-4. 如果发布 `0.4.0`：
-   - 把 `Unreleased` 收进 `devctl 0.4.0`
-   - 更新 `package.json` 核心版本
-   - 运行 `release:check`、`release:check:tag`、`npm test`
-   - 创建并推送 `devctl-v0.4.0`
-5. 如果暂不发布，直接进入 P2 的产品决策：
-   - MCP 或 VS Code 第二消费方
+2. 运行 `git status`、`npm test`、`npm run plugin:test`、`npm run release:check:tag`，确认基线。
+3. 在 GitHub 网页上开 PR `release/0.6.0` → `main`（本机 `gh` 未登录，见下节），等 Windows + Ubuntu CI 绿后合并。
+4. 合并后在 `main` 上打 `devctl-v0.6.0` 与 `dsh-devctl-panel-v2.3.0` 并推送；tag 工作流会自动建 GitHub Release
+   （附插件 bundle zip 与 release notes）。
+5. 回到 ROADMAP P2 的产品决策：
+   - MCP 或 VS Code 第二消费方（`devctl mcp`）
    - DSH 插件市场
    - 将来有 npm 账号后再发核心包
 
@@ -96,5 +92,5 @@ git diff --check
 
 - `@ywtuzi/devctl` 的 dry-run 通过，不等于已发布到 npm。
 - GitHub tag 已存在，不等于 npm registry 已存在该版本。
-- P1 已合并 main，不等于 `0.4.0` 已发布。
+- `release/0.6.0` 上 CHANGELOG 已写好，不等于已合并 / 已打 tag / 已发 Release；以 `main` 与 tag 列表为准。
 - 旧的历史 Actions run 中可能有失败记录；以最新 main run 为准。

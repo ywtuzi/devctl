@@ -5,9 +5,9 @@
 
 ## 当前发布状态
 
-- `main` 已包含 P0 硬化与 P1 全部任务；`devctl-v0.3.0` / `dsh-devctl-panel-v2.1.0` tag 已推送，
-  `0.4.0` / `2.1.1` tag 已推送。
-- Windows、Ubuntu、main、两个 tag 的 CI 均通过；tag 已产出插件 bundle 与 release notes artifact。
+- `main` 已包含 P0 硬化与 P1 全部任务；`devctl-v0.3.0` … `devctl-v0.5.0` 与 `dsh-devctl-panel-v2.1.0` … `v2.2.0` tag 已推送。
+- `0.6.0` / `2.3.0` 定稿在 `release/0.6.0`，待 PR 合并到 `main` 后打 tag。
+- Windows、Ubuntu、main 与已打 tag 的 CI 均通过；tag 已产出插件 bundle 与 release notes artifact。
 - `@ywtuzi/devctl` 的 npm publish dry-run 已通过，但当前维护者没有 npm 账号，尚未正式发布。
 - 在 npm 发布前，安装入口是同仓签出、`npm link` 或插件 bundle；不要向用户提供不存在的 `npm install` 命令。
 
