@@ -3,6 +3,29 @@
 本仓有两个独立发版的项目：核心 `devctl` 与 DSH 面板插件 `dsh-devctl-panel`。
 版本号互不同步：插件只承诺核心的 `API_VERSION`（见 `src/api.js`）。
 
+## 未发布（refactor/plugin-client-split）
+
+### Changed
+
+- 插件 Client 半改为**构建期拼接**：源文件拆到 `dsh-plugin/client/`（18 个文件：17 个逐字片段 + 1 个 logic），
+  `npm run client:sync` 生成 `client.js`，CI 用 `client:check` 校验一致。单文件
+  2756 行 → 片段最大 402 行，`Panel` 1950 行 → 210 行（GitPanel / GitChangeTree /
+  GitBranchList / GitHistory / GitDrawers / ProjectList / ConfirmDrawer / Console 各自持有状态）。
+  替代原 `sync-client-logic.mjs`（同一思路扩到整个 client）。
+- 面板 i18n 补齐：散落硬编码中文全部入 locale，zh/en 各 234 键，新增 `test/locale.mjs` 守平。
+
+### Fixed
+
+- 面板空状态/搜索无匹配时引用未声明的 `q`（应为 `query`）导致 ReferenceError。
+- 拆组件时漏掉的根节点 `position:relative` / `width:height:100%`：absolute 覆盖层
+  （git / 控制台 / 抽屉 / toast）失去定位基准。
+- 删除死样式（`resize` / `notice` / `zoneStaged`）与无意义 effect 依赖 `open`。
+
+### Removed
+
+- `/git-detail` 响应里的 `timings` / `fromCache` 排障埋点（未进 UI，不进业务契约）。
+- 变更树高度拖拽的 localStorage 持久化与双击重置（保留拖拽本身）。
+
 ## devctl 0.6.0 — 2026-12-07
 
 ### Added
@@ -40,8 +63,7 @@
   外观与宿主统计胶囊同款；位置由宿主排版，窗口缩放不漂、不遮挡任何内容。**新会话（hero 首页）与进行中的
   会话都显示**——底部状态行 `conversation.composer.dock` 只在 composer 变体渲染，不能用。点击为开关：
   devctl tab 已激活且侧栏展开时折叠侧栏，否则打开 / 聚焦。
-- `/git-detail` 返回分段计时 `timings`（scan / status / branches / numstat / untracked）与 `fromCache`；
-  骨架屏延迟 160ms 显示，快速加载不再闪灰块。
+- 骨架屏延迟 160ms 显示，快速加载不再闪灰块。
 
 ### Fixed
 
