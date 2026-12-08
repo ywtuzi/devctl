@@ -7,6 +7,9 @@
 
 ### Added
 
+- 单仓工作区可识别：根目录自身被强探测器认领（pom.xml / package.json 等）时以 id `.` 列为项目，
+  显示名取目录 basename；`--root <repo>` / 会话 cwd 就是仓库时不再列空。多项目工作区结果不变，
+  嵌套子项目照旧递归列出；`prefs.excluded` 含 `.` 仍可剔除。
 - `gitCommitFiles(sha)`：某提交改了哪些文件（numstat）。`--first-parent` 口径——合并提交默认的组合差异
   几乎总是空清单，与第一父提交比才是「这次合并带进来了什么」。
 - `gitShowFile(sha, path)`：单文件在某提交里的 unified diff，同样 `--first-parent`（实测一个 +1 −51 的文件
@@ -33,20 +36,27 @@
 - 键盘：提交框 `Ctrl/Cmd+Enter` 提交、`Esc` 取消（裸 Enter 保留换行）；git 面板内 `Esc` 逐层退出。
 - 变更树默认最高 320px、内部滚动（20+ 文件不再把整页拉长）；底边可拖拽调整（120–1600px，记忆到
   localStorage），双击恢复默认。
-- 悬浮入口按钮可拖动（位移 < 4px 视为点击），位置记忆到 localStorage；默认位置改到右上角标题栏
-  `···` 左侧，不再遮挡右下角。
+- 入口按钮固定在输入卡工具行左侧（`+` / 权限模式右边）：挂宿主 `conversation.input.left` 列表插槽，
+  外观与宿主统计胶囊同款；位置由宿主排版，窗口缩放不漂、不遮挡任何内容。**新会话（hero 首页）与进行中的
+  会话都显示**——底部状态行 `conversation.composer.dock` 只在 composer 变体渲染，不能用。点击为开关：
+  devctl tab 已激活且侧栏展开时折叠侧栏，否则打开 / 聚焦。
 - `/git-detail` 返回分段计时 `timings`（scan / status / branches / numstat / untracked）与 `fromCache`；
   骨架屏延迟 160ms 显示，快速加载不再闪灰块。
 
 ### Fixed
 
+- **面板固定看宿主启动目录的工作区**（在 `gitClone` 启动就永远只看 `gitClone`）：现在每个请求带当前会话
+  的 `sessionId`，服务端以宿主记录的会话工作目录（`SessionHeader.cwd`，非客户端自报）**直接作为工作区根**——
+  不向上爬，否则 `gitClone/CSEI` 里开的会话会被父目录的 `devctl.config.json` 吞掉；cwd 目录已不存在时才向上找标记。
+  显式配置 `root` 仍优先，无会话 / 未知会话退回宿主默认目录。`/config` 新增回显 `sessionId` / `baseSource`。
+  顺带统一了 `root` 的路径分隔符（起点目录不存在时曾返回反斜杠）。
 - **停止被 CLI 拒绝时面板仍报「已停止」**：服务端对 `/stop` 的 CLI 结果原样透传，身份无法校验的拒绝
   （`stopped: false`）也是 HTTP 200，客户端此前只看状态码。现在解析 `results`：拒绝 → 错误提示并给出
   手动处理命令（`taskkill /PID n /T /F` / `kill -9 n`）；`stopWarning` → 附带警告文案。三处停止按钮共用
   一个 `stopRec`。起因：旧版守护拉起的 run 没有 `pidIdentity`，点停止后进程树全部存活、端口一直被占。
 - 合并提交里点文件看不到 diff（核心 `gitShowFile` 口径修复，见 0.6.0）。
-- 悬浮入口按钮从未渲染：`styles` 原声明在 `Panel` 内部，`DevctlFab` 引用必然 `ReferenceError`，在
-  `shell.overlay` 槽位里静默崩溃；已提到工厂作用域。
+- 入口按钮从未渲染：`styles` 原声明在 `Panel` 内部，入口组件引用 `styles.layer` 必然 `ReferenceError`，
+  在 `shell.overlay` 槽位里静默崩溃；已提到工厂作用域（该浮层随后整体改为底部状态行入口）。
 - 变更树滚轮落在行上滚不动、只有滚动条区能滚：组体复用了 `zoneBody` 的 `overflow: auto` +
   `overscroll-behavior: contain`，Chrome 在自身滚不动的滚动容器上也截断滚动链；组体改为 `overflow: visible`。
 

@@ -196,8 +196,14 @@ window.__ModuleLoader__.load({
       sessionReady = true
     }
 
-    async function call(path, init) {
+    // 每个请求都带 sessionId（query，GET/POST 通用）：服务端按"当前会话创建时的工作目录"推导工作区根，
+    // 面板跟着会话走——同一宿主里 gitClone 的会话看 gitClone 的项目，别的工作区的会话看它自己的
+    const withSession = (path, sessionId) =>
+      sessionId ? `${path}${path.includes('?') ? '&' : '?'}sessionId=${encodeURIComponent(sessionId)}` : path
+
+    async function request(path, init, sessionId) {
       await ensureSession()
+      path = withSession(path, sessionId)
       const res = await fetch(API + path, { ...init, credentials: 'same-origin' })
       const text = await res.text()
       let data
@@ -228,12 +234,12 @@ window.__ModuleLoader__.load({
       if (!res.ok) throw new Error((data && data.error) || res.statusText)
       return data
     }
-    const post = (path, body) =>
-      call(path, {
+    const postRequest = (path, body, sessionId) =>
+      request(path, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify(body),
-      })
+      }, sessionId)
 
     // chip 的外观直接复用行内按钮的 styles.btn（细边框 + 6px 圆角），
     // 这里只补 :hover / :disabled / 选中态——伪类没法写进内联样式。
@@ -315,6 +321,21 @@ window.__ModuleLoader__.load({
 /* 区块展开入场：轻微上移淡入（远端分支区/文件树等条件渲染的容器） */
 @keyframes devctl-expand-in { from { opacity: 0; transform: translateY(-4px); } }
 .devctl-expand-in { animation: devctl-expand-in .15s ease-out; }
+/* 输入卡工具行入口（conversation.input.left）：照宿主统计胶囊 StatsPills 的尺寸与配色——
+   透明底、三级文字色、14px 图标、tabular-nums；hover / 聚焦才上底色，与输入卡内的其它控件一致 */
+.devctl-dock-pill {
+  display: inline-flex; align-items: center; gap: 6px; box-sizing: border-box; max-width: 100%;
+  padding: 1px 8px; border: none; border-radius: var(--dsw-radius-sm); background: transparent;
+  color: var(--dsw-alias-label-tertiary); font: inherit; font-variant-numeric: tabular-nums;
+  font-size: calc(var(--dsh-content-font-size-secondary, 13px) - 1px);
+  line-height: calc(20px + var(--dsh-content-font-delta-secondary, 0px));
+  white-space: nowrap; cursor: pointer;
+}
+@media (hover: hover) {
+  .devctl-dock-pill:hover { background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-secondary); }
+}
+.devctl-dock-pill:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary); outline-offset: 1px; }
+.devctl-dock-pill .devctl-dock-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 `
     function ensureChipCss() {
       if (typeof document === 'undefined' || document.getElementById('devctl-chip-css')) return
@@ -406,7 +427,7 @@ window.__ModuleLoader__.load({
     'git.commitNoFiles': '该提交没有文本文件变更（如合并提交）',
     'git.commitKeys': 'Ctrl+Enter 提交 · Esc 取消',
     'git.treeResizeTip': '拖动调整变更列表高度，双击恢复默认',
-    'fabTip': '点击打开 / 再次点击收起项目运行器；可拖动到任意位置',
+    'fabTip': '点击打开 / 再次点击收起项目运行器',
     'git.pullNone': '已与远端同步，没有新提交可拉取',
           'git.detached': 'detached HEAD',
           'git.nonGit': '该目录不是 git 仓库',
@@ -558,7 +579,7 @@ window.__ModuleLoader__.load({
     'git.commitNoFiles': 'No textual file changes in this commit (e.g. a merge)',
     'git.commitKeys': 'Ctrl+Enter to commit · Esc to cancel',
     'git.treeResizeTip': 'Drag to resize the change list, double-click to reset',
-    'fabTip': 'Click to open / click again to collapse the project runner; draggable',
+    'fabTip': 'Click to open / click again to collapse the project runner',
     'git.pullNone': 'Up to date with remote, nothing to pull',
           'git.detached': 'detached HEAD',
           'git.nonGit': 'not a git repository',
@@ -634,19 +655,9 @@ window.__ModuleLoader__.load({
         })
         const t = ctx.locale.bind('devctl')
 
-        // FAB 快捷入口：不再自带浮层，点击打开右侧边栏的 devctl tab
-        // （右侧边栏可折叠/拖宽/浮出为浮动面板，宽高交给宿主管）
-// 样式表是纯字面量，不依赖 Panel 的任何状态；放在工厂作用域，DevctlFab（悬浮按钮）与 Panel 共用。
-// 此前它声明在 Panel 内部，DevctlFab 引用 styles.layer 必然 ReferenceError，悬浮按钮在 shell.overlay 槽位里静默崩溃
+        // 入口胶囊（DevctlDockEntry）挂宿主底部状态行，样式走 CHIP_CSS 的 .devctl-dock-pill；
+        // 下面这份 styles 是面板本体（Panel）的内联样式表，纯字面量、不依赖 Panel 状态
         const styles = {
-          layer: { position: 'fixed', inset: 0, pointerEvents: 'none', zIndex: 9000, fontFamily: 'inherit' },
-          fab: {
-            position: 'fixed', right: 20, bottom: 20, pointerEvents: 'auto',
-            display: 'flex', alignItems: 'center', gap: 6, padding: '7px 12px', borderRadius: 999,
-            border: '1px solid var(--dsw-alias-border-l2)', background: 'var(--dsw-alias-bg-overlay)',
-            color: 'var(--dsw-alias-label-primary)', fontSize: 12, cursor: 'pointer',
-            boxShadow: '0 4px 16px rgba(0,0,0,0.18)',
-          },
           panel: {
             position: 'fixed', right: 20, bottom: 64, width: 480, maxHeight: '74vh',
             display: 'flex', flexDirection: 'column', pointerEvents: 'auto',
@@ -816,28 +827,17 @@ window.__ModuleLoader__.load({
           },
         }
 
-        function DevctlFab() {
+        // 入口胶囊：挂在 conversation.input.left（输入卡工具行左侧，两种会话变体都在），由宿主排版——
+        // 窗口缩放不漂、不遮挡任何内容，不需要 shell.overlay 里的 fixed 浮层 + 拖动 + localStorage 记位。
+        // 外观与宿主统计胶囊同款（.devctl-dock-pill）：透明底、三级文字色、14px 图标，hover 才上底色。
+        function DevctlDockEntry({ sessionId }) {
           const [count, setCount] = useState(0)
-          // 位置：null = 默认（右上角、标题栏 ··· 左侧）；拖过后按 left/top 记忆到 localStorage
-          const FAB_POS_KEY = 'devctl.panel.fabPos'
-          const FAB_DEFAULT = { top: 14, right: 104 }
-          const [pos, setPos] = useState(() => {
-            try {
-              const p = JSON.parse(localStorage.getItem(FAB_POS_KEY) || 'null')
-              return p && Number.isFinite(p.x) && Number.isFinite(p.y) ? p : null
-            } catch {
-              return null
-            }
-          })
-          const [dragging, setDragging] = useState(false)
-          const drag = useRef(null)
-          const justDragged = useRef(false)
           useEffect(() => {
             // 仅计数用：10s 一次轻轮询，面板 tab 自己的 3s 轮询不受影响
             let alive = true
             const load = async () => {
               try {
-                const d = await call('/status')
+                const d = await request('/status', undefined, sessionId)
                 if (alive) setCount((d.running || []).length + (d.recent || []).filter((r) => r.status === 'building').length)
               } catch { /* 后台计数失败静默 */ }
             }
@@ -845,67 +845,39 @@ window.__ModuleLoader__.load({
             const timer = setInterval(load, 10000)
             return () => { alive = false; clearInterval(timer) }
           }, [])
-          // 拖动：整个按钮即手柄；位移 < 4px 视为点击（打开面板），≥ 4px 视为拖动并记忆位置
-          const onPointerDown = (ev) => {
-            if (ev.button !== 0) return
-            const rect = ev.currentTarget.getBoundingClientRect()
-            drag.current = { sx: ev.clientX, sy: ev.clientY, ox: rect.left, oy: rect.top, w: rect.width, h: rect.height, moved: false }
-            try { ev.currentTarget.setPointerCapture(ev.pointerId) } catch { /* 无 capture 时出界会停，可接受 */ }
-          }
-          const onPointerMove = (ev) => {
-            const d = drag.current
-            if (!d) return
-            const dx = ev.clientX - d.sx
-            const dy = ev.clientY - d.sy
-            if (!d.moved && Math.hypot(dx, dy) < 4) return
-            if (!d.moved) { d.moved = true; setDragging(true) }
-            const x = Math.min(Math.max(d.ox + dx, 4), window.innerWidth - d.w - 4)
-            const y = Math.min(Math.max(d.oy + dy, 4), window.innerHeight - d.h - 4)
-            setPos({ x, y })
-          }
-          const onPointerUp = () => {
-            const d = drag.current
-            drag.current = null
-            if (d && d.moved) {
-              justDragged.current = true
-              setDragging(false)
-              try { localStorage.setItem(FAB_POS_KEY, JSON.stringify(pos)) } catch { /* 隐私模式 */ }
+          const onClick = () => {
+            // 开关语义：devctl tab 已是当前 tab 且侧栏展开 → 折叠侧栏（保留 tab 与面板状态）；
+            // 其它情况（未打开 / 在别的 tab / 侧栏已折叠）→ 打开或聚焦到 devctl
+            const sr = ctx.sidebarRight
+            try {
+              const sessionId = sr.mounted && sr.mounted.getSnapshot ? sr.mounted.getSnapshot() : undefined
+              if (sessionId && sr.tabsIn && sr.active && sr.isExpanded) {
+                const mine = sr.tabsIn(sessionId).find((tb) => tb && tb.kind === 'devctl')
+                const act = sr.active()
+                if (mine && act && act.id === mine.id && sr.isExpanded()) { sr.hide(mine.id); return }
+              }
+            } catch {
+              /* 宿主接口不可用时退回直接打开 */
             }
+            sr.openTab('devctl')
           }
-          return h('div', { style: styles.layer },
+          const label = t('title')
+          return h('span', { style: { display: 'inline-flex', minWidth: 0 } },
             h('button', {
-              style: {
-                ...styles.fab,
-                ...(pos ? { left: pos.x, top: pos.y, right: 'auto', bottom: 'auto' } : { ...FAB_DEFAULT, bottom: 'auto' }),
-                cursor: dragging ? 'grabbing' : 'grab', userSelect: 'none', touchAction: 'none',
-                opacity: dragging ? 0.85 : 1,
-              },
+              type: 'button',
+              className: 'devctl-dock-pill',
               title: t('fabTip'),
-              onPointerDown,
-              onPointerMove,
-              onPointerUp,
-              onPointerCancel: onPointerUp,
-              onClick: () => {
-                if (justDragged.current) { justDragged.current = false; return }
-                // 开关语义：devctl tab 已是当前 tab 且侧栏展开 → 折叠侧栏（保留 tab 与面板状态）；
-                // 其它情况（未打开 / 在别的 tab / 侧栏已折叠）→ 打开或聚焦到 devctl
-                const sr = ctx.sidebarRight
-                try {
-                  const sessionId = sr.mounted && sr.mounted.getSnapshot ? sr.mounted.getSnapshot() : undefined
-                  if (sessionId && sr.tabsIn && sr.active && sr.isExpanded) {
-                    const mine = sr.tabsIn(sessionId).find((tb) => tb && tb.kind === 'devctl')
-                    const act = sr.active()
-                    if (mine && act && act.id === mine.id && sr.isExpanded()) { sr.hide(mine.id); return }
-                  }
-                } catch {
-                  /* 宿主接口不可用时退回直接打开 */
-                }
-                sr.openTab('devctl')
-              },
-            }, '▦ ', t('title'), count ? ` · ${count}` : ''))
+              'aria-label': count ? `${label} · ${count}` : label,
+              onClick,
+            },
+              h('span', { 'aria-hidden': 'true', style: { width: 14, height: 14, flex: 'none', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', fontSize: 12, lineHeight: 1 } }, '▦'),
+              h('span', { className: 'devctl-dock-label' }, label, count ? ` · ${count}` : '')))
         }
 
-        function Panel() {
+        function Panel({ sessionId }) {
+          // 本 tab 的全部请求都绑定到所属会话：sessionId 是宿主注入的标准 prop（sidebar.right.pane.tab）
+          const call = (path, init) => request(path, init, sessionId)
+          const post = (path, body) => postRequest(path, body, sessionId)
           const [projects, setProjects] = useState([])
           // tab 根节点引用：keepMounted 后隐藏靠 display:none，轮询前用它判可见性
           const rootRef = useRef(null)
@@ -2851,8 +2823,13 @@ window.__ModuleLoader__.load({
             gitCommitDraft ? renderCommitDraft() : null)
         }
 
-        ctx.slots.inject('shell.overlay', () =>
-          ctx.slots.register({ name: 'shell.overlay', id: 'devctl.fab', order: 60 }, DevctlFab)
+        // 入口胶囊挂在 conversation.input.left：输入卡工具行左侧（"+" / 权限模式右边）。
+        // 为什么不是 conversation.composer.dock（底部状态行）：那个插槽只在 composer 变体渲染，
+        // 新会话是 hero 变体（带品牌 logo 的首页），整行不存在——宿主自己的统计胶囊也一样不显示；
+        // input.left 在 hero 与 composer 两种变体都渲染，入口位置在任何会话状态下都一致。
+        // 列表插槽（session 级），新 id 'devctl' 追加到既有条目旁（复用既有 id 才是替换）。
+        ctx.slots.inject('conversation.input.left', () =>
+          ctx.slots.register({ name: 'conversation.input.left', id: 'devctl', order: 100, label: () => t('title') }, DevctlDockEntry)
         )
 
         // 右侧边栏集成（与内置终端面板同款两段式注册）：

@@ -11,9 +11,9 @@
  * （run / build / stop / exclude / include / git 写操作）才走 CLI，保证「面板执行」
  * 与「终端执行」是同一条路径。
  */
-import { readFileSync } from 'node:fs'
+import { readFileSync, statSync } from 'node:fs'
 import { randomBytes, timingSafeEqual } from 'node:crypto'
-import { dirname, join, resolve, sep } from 'node:path'
+import { dirname, isAbsolute, join, resolve, sep } from 'node:path'
 import { execFile, spawn } from 'node:child_process'
 import { resolveCore, loadCore, cliOfCore, findWorkspaceRoot, MIN_API_VERSION } from './core.js'
 
@@ -112,15 +112,52 @@ function sameSecret(actual, expected) {
 
 /* ---------------------------- 工具 ---------------------------- */
 
-function resolveBase(ctx, cfg) {
-  if (cfg.root) return String(cfg.root).replace(/\\/g, '/')
+// 推导工作区根的起始目录（base）及其来源，优先级：
+//   config  插件配置 cfg.root（显式固定，忽略会话）
+//   session 当前会话创建时的工作目录：宿主 SessionHeader.cwd（ctx.sessions.get(sessionId).header.cwd，
+//           由宿主校验过的绝对路径，不是客户端自报），且该目录现在仍存在
+//   host    宿主 workingDirectory.defaultDirectory（宿主级默认目录，不分会话）
+//   cwd     process.cwd()
+// 来源决定 root 怎么定（见 getTargets）：session 的 cwd 本身就是 DSH 意义上的"工作区"，
+// 直接作为根，不再向上爬——否则 CSEI 这类 gitClone 的子工作区会被父目录的 devctl.config.json 吞掉。
+// 最近一次会话查找的结果，/config 诊断用：no-store（服务不可见）/ not-found（会话不在内存 store）/ ok / error:<msg>
+let lastSessionLookup = 'n/a'
+
+function resolveBase(ctx, cfg, sessionId) {
+  if (cfg.root) return { base: String(cfg.root).replace(/\\/g, '/'), source: 'config' }
+  if (sessionId) {
+    try {
+      // 必须先走 ctx.get('sessions')：cordis 对未声明 inject 的服务做属性访问会直接抛错，
+      // 写成 ctx.sessions || ctx.get(...) 时前半句先抛、整段被 catch 吞掉，静默退回默认目录（踩过）。
+      // sessions 作为可选能力不写进 inject：没有它的组装（如精简 profile）插件仍要能启动。
+      const store = typeof ctx.get === 'function' ? ctx.get('sessions') : ctx.sessions
+      if (!store || typeof store.get !== 'function') {
+        lastSessionLookup = 'no-store'
+      } else {
+        const session = store.get(sessionId)
+        if (!session) lastSessionLookup = 'not-found'
+        else lastSessionLookup = session.header && typeof session.header.cwd === 'string' ? 'ok' : 'no-cwd'
+      }
+      const cwd = store && typeof store.get === 'function' ? store.get(sessionId)?.header?.cwd : null
+      if (typeof cwd === 'string' && isAbsolute(cwd)) {
+        const dir = cwd.replace(/\\/g, '/')
+        // 目录已不存在（被移走/删除）就不拿它当根：扫描会是空的，向上找标记更可能落到用户还在用的工作区
+        let present = false
+        try { present = statSync(dir).isDirectory() } catch { /* 不存在 */ }
+        return { base: dir, source: present ? 'session' : 'session-missing' }
+      }
+    } catch (e) {
+      lastSessionLookup = `error:${String((e && e.message) || e).slice(0, 120)}`
+      /* 会话存储不可用或会话未知：退回宿主默认目录 */
+    }
+  }
   try {
     const wd = ctx.get('workingDirectory')
-    if (wd && wd.defaultDirectory) return String(wd.defaultDirectory).replace(/\\/g, '/')
+    if (wd && wd.defaultDirectory) return { base: String(wd.defaultDirectory).replace(/\\/g, '/'), source: 'host' }
   } catch {
     /* 服务不可用时回退 */
   }
-  return process.cwd().replace(/\\/g, '/')
+  return { base: process.cwd().replace(/\\/g, '/'), source: 'cwd' }
 }
 
 function clip(n, min, max, fallback) {
@@ -162,8 +199,8 @@ export function apply(ctx, config) {
   let targetsCache = null
   let targetsKey = ''
 
-  const getTargets = async () => {
-    const base = resolveBase(ctx, cfg)
+  const getTargets = async (sessionId = '') => {
+    const { base, source: baseSource } = resolveBase(ctx, cfg, sessionId)
     const key = [base, cfg.root || '', cfg.corePath || '', cfg.cliPath || ''].join('|')
     if (!targetsCache || targetsKey !== key) {
       const target = resolveCore({ config: cfg, root: base })
@@ -180,19 +217,26 @@ export function apply(ctx, config) {
         coreError = e
       }
     }
-    // 工作区根：显式配置 > 从 DSH 工作目录向上找配置 > 核心签出所在工作区 > 工作目录
+    // 工作区根：
+    //   会话工作目录存在 → 它就是根（DSH 的工作区 = 目录，会话 cwd 即工作区路径；不向上爬，
+    //                     否则子工作区会被父目录的 devctl.config.json / .devctl 吞掉）
+    //   否则：显式配置 > 向上找配置 > 核心签出所在工作区 > 起始目录
     // 从核心签出推导时跳过核心目录自身的 .devctl（见 core.js findWorkspaceRoot 的说明）。
     // rootSource 记录 root 是从哪一级推出来的，/config 诊断时能一眼看出"根算错"发生在哪一步：
-    //   config        插件配置显式指定
-    //   config-file   从宿主工作目录向上找到 devctl.config.json（核心 findRoot）
-    //   workspace      从宿主工作目录向上找到 .devctl 标记
+    //   config         插件配置显式指定
+    //   session        当前会话的工作目录（直接作为根）
+    //   config-file    从起始目录向上找到 devctl.config.json（核心 findRoot）
+    //   workspace      从起始目录向上找到 .devctl 标记
     //   core-workspace 从核心签出所在工作区推导
-    //   cwd            以上都没有，退回宿主工作目录
+    //   cwd            以上都没有，退回起始目录
     let root = base
     let rootSource = 'cwd'
     if (cfg.root) {
       root = String(cfg.root).replace(/\\/g, '/')
       rootSource = 'config'
+    } else if (baseSource === 'session') {
+      root = base
+      rootSource = 'session'
     } else if (api) {
       const fromBase = api.findRoot(base)
       const coreRoot = target.dir ? findWorkspaceRoot(target.dir, { weakFrom: dirname(target.dir) }) : null
@@ -207,7 +251,9 @@ export function apply(ctx, config) {
         rootSource = 'core-workspace'
       }
     }
-    return { base, root, rootSource, coreDir: target.dir, coreSource: target.source, cli: target.cli, tried: target.tried, api, coreError }
+    // 统一分隔符：findRoot 在起点目录不存在时走的是纯字符串推导，会吐反斜杠；面板拿 root 做显示与比对，口径要一致
+    root = String(root).replace(/\\/g, '/')
+    return { base, baseSource, root, rootSource, coreDir: target.dir, coreSource: target.source, cli: target.cli, tried: target.tried, api, coreError }
   }
 
   /* ---------------- 缓存（全部按 root 隔离，避免多个工作区串味） ---------------- */
@@ -349,9 +395,11 @@ export function apply(ctx, config) {
       return send(res, 401, { error: '面板会话无效，请刷新页面后重试' })
     }
 
+    // 面板每个请求都带 sessionId（GET/POST 都走 query）：工作区根按"当前会话"推导，而不是宿主启动目录
+    const sessionId = url.searchParams.get('sessionId') || ''
     let targets
     try {
-      targets = await getTargets()
+      targets = await getTargets(sessionId)
     } catch (e) {
       return send(res, 500, { error: String((e && e.message) || e) })
     }
@@ -361,6 +409,9 @@ export function apply(ctx, config) {
     if (action === 'config' && method === 'GET') {
       return send(res, 200, {
         base: targets.base,
+        baseSource: targets.baseSource,
+        sessionId: sessionId || null,
+        sessionLookup: sessionId ? lastSessionLookup : null,
         root,
         rootSource,
         cli: cli || null,

@@ -150,16 +150,20 @@ dsh plugin --profile <profile> add 'git+https://github.com/<owner>/<repo>.git#<4
 
 ## 配置
 
-默认不写配置也能工作，工作区根的解析顺序是：
+默认不写配置也能工作。面板**跟着会话走**：每个请求都带当前会话的 `sessionId`，服务端用宿主记录的
+会话工作目录（`SessionHeader.cwd`，不是客户端自报的路径）作为起点去推导工作区根，所以同一宿主里
+不同工作区的会话各看各的项目。解析顺序：
 
-1. 配置里的 `root`
-2. 从 DSH 的工作目录（`workingDirectory.defaultDirectory`）向上找 `devctl.config.json`
-3. 从核心签出目录向上找**工作区标记**（`devctl.config.json` 或跑过 devctl 留下的 `.devctl/`）
-4. 以上都没有就用 DSH 的工作目录
+1. 配置里的 `root`（显式固定，忽略会话）
+2. **当前会话的工作目录就是根**（DSH 的工作区 = 目录，会话 cwd 即工作区路径）。不向上爬：
+   `gitClone/CSEI` 里开的会话就看 `CSEI`，不会被 `gitClone` 的 `devctl.config.json` 吞掉
+3. 会话 cwd 目录已不存在（被移走/删除）时：从它向上找 `devctl.config.json`，再从核心签出目录向上找
+   **工作区标记**（`devctl.config.json` 或跑过 devctl 留下的 `.devctl/`），都没有就用 cwd 路径本身
+4. 请求没带 `sessionId` 或会话未知时，退回 DSH 的工作目录（`workingDirectory.defaultDirectory`）再走 3
 
-第 3 条是为「DSH 不是从工作区启动」准备的：例如托盘用 `~\.dsh-tray` 当启动目录时，
-默认工作目录是托盘目录，面板会显示 0 个项目；而 devctl 核心的签出通常就在被管理的
-工作区里，从它向上找标记就能落到正确的工作区。
+单仓工作区（根目录自己就有 pom.xml / package.json）会把根目录本身列为一个项目（id 为 `.`，显示目录名）。
+
+`/config` 会回显 `sessionId`、`base`、`baseSource`、`root`、`rootSource`，排查"根算错"时先看它。
 
 核心按上面的顺序自动查找。需要固定路径时在 `cordis.patch.yml` 里补：
 

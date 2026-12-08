@@ -1,7 +1,7 @@
 - insert:
     - id: devctl-panel
       name: 'dsh-devctl-panel'
-      # 不写 config：默认以 DSH 当前工作目录作为工作区根，
+      # 不写 config：工作区根跟着当前会话走——以会话创建时的工作目录为起点向上找配置，
       # 核心（npm 包 @ywtuzi/devctl）按以下顺序查找：
       #   1. 本插件配置的 corePath
       #   2. 本插件配置的 cliPath（由它反推核心目录）
