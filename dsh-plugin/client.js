@@ -406,7 +406,7 @@ window.__ModuleLoader__.load({
     'git.commitNoFiles': '该提交没有文本文件变更（如合并提交）',
     'git.commitKeys': 'Ctrl+Enter 提交 · Esc 取消',
     'git.treeResizeTip': '拖动调整变更列表高度，双击恢复默认',
-    'fabTip': '点击打开项目运行器；可拖动到任意位置',
+    'fabTip': '点击打开 / 再次点击收起项目运行器；可拖动到任意位置',
     'git.pullNone': '已与远端同步，没有新提交可拉取',
           'git.detached': 'detached HEAD',
           'git.nonGit': '该目录不是 git 仓库',
@@ -558,7 +558,7 @@ window.__ModuleLoader__.load({
     'git.commitNoFiles': 'No textual file changes in this commit (e.g. a merge)',
     'git.commitKeys': 'Ctrl+Enter to commit · Esc to cancel',
     'git.treeResizeTip': 'Drag to resize the change list, double-click to reset',
-    'fabTip': 'Click to open the project runner; draggable',
+    'fabTip': 'Click to open / click again to collapse the project runner; draggable',
     'git.pullNone': 'Up to date with remote, nothing to pull',
           'git.detached': 'detached HEAD',
           'git.nonGit': 'not a git repository',
@@ -887,7 +887,20 @@ window.__ModuleLoader__.load({
               onPointerCancel: onPointerUp,
               onClick: () => {
                 if (justDragged.current) { justDragged.current = false; return }
-                ctx.sidebarRight.openTab('devctl')
+                // 开关语义：devctl tab 已是当前 tab 且侧栏展开 → 折叠侧栏（保留 tab 与面板状态）；
+                // 其它情况（未打开 / 在别的 tab / 侧栏已折叠）→ 打开或聚焦到 devctl
+                const sr = ctx.sidebarRight
+                try {
+                  const sessionId = sr.mounted && sr.mounted.getSnapshot ? sr.mounted.getSnapshot() : undefined
+                  if (sessionId && sr.tabsIn && sr.active && sr.isExpanded) {
+                    const mine = sr.tabsIn(sessionId).find((tb) => tb && tb.kind === 'devctl')
+                    const act = sr.active()
+                    if (mine && act && act.id === mine.id && sr.isExpanded()) { sr.hide(mine.id); return }
+                  }
+                } catch {
+                  /* 宿主接口不可用时退回直接打开 */
+                }
+                sr.openTab('devctl')
               },
             }, '▦ ', t('title'), count ? ` · ${count}` : ''))
         }
