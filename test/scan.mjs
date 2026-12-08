@@ -1,7 +1,7 @@
 // 扫描与解析：在临时目录里构造假工作区，验证识别规则
 import assert from 'node:assert/strict'
 import { mkdirSync, writeFileSync } from 'node:fs'
-import { join, dirname, relative } from 'node:path'
+import { basename, join, dirname, relative } from 'node:path'
 import { loadConfig, savePrefs } from '../src/config.js'
 import { scanDetailed } from '../src/scan.js'
 import { makeTmp, removeTmp } from './tmp.mjs'
@@ -207,6 +207,35 @@ try {
     )
   } finally {
     removeTmp(outside)
+  }
+
+  // 根目录自身就是项目（单仓工作区）：强探测器认领根时，以 id '.' 列在最前，显示名取目录 basename。
+  // 此前只扫根"之内"，--root <repo> 会列空。多项目工作区（根没有构建文件）结果不变。
+  {
+    const single = makeTmp('devctl-scan-root-')
+    writeFileSync(join(single, 'package.json'), JSON.stringify({ name: 'solo', scripts: { dev: 'node .', build: 'node build.js' } }))
+    const r1 = scanDetailed(single)
+    assert.deepEqual(r1.projects.map((p) => p.id), ['.'], '单仓根以 . 作为项目')
+    assert.equal(r1.projects[0].displayName, basename(single), '根项目显示名是目录 basename，不是 .')
+    assert.equal(r1.projects[0].absPath, single)
+    assert.equal(r1.projects[0].runnable, true)
+
+    // 根有强构建文件时，向下递归照旧：嵌套子项目仍分别列出，不因根认领而被吞
+    mkdirSync(join(single, 'packages', 'core'), { recursive: true })
+    writeFileSync(join(single, 'packages', 'core', 'package.json'), JSON.stringify({ name: 'core', scripts: { build: 'tsc' } }))
+    assert.deepEqual(scanDetailed(single).projects.map((p) => p.id), ['.', 'packages/core'], '根项目在前，嵌套子项目保留')
+
+    // prefs.excluded 里的 '.' 仍然生效
+    savePrefs(single, { excluded: ['.'] })
+    assert.deepEqual(scanDetailed(single).projects.map((p) => p.id), ['packages/core'], 'excluded 含 . 时根项目不列')
+
+    // 根只有弱标记（无强构建文件）不当项目：多项目工作区的根不该冒出来
+    const multi = makeTmp('devctl-scan-root-multi-')
+    mkdirSync(join(multi, 'a'), { recursive: true })
+    writeFileSync(join(multi, 'a', 'package.json'), JSON.stringify({ name: 'a', scripts: { dev: 'x' } }))
+    assert.deepEqual(scanDetailed(multi).projects.map((p) => p.id), ['a'], '根没有强构建文件 → 不列根')
+    removeTmp(single)
+    removeTmp(multi)
   }
 
   console.log('scan.mjs OK')

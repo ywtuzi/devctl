@@ -1,7 +1,7 @@
 // 工作区扫描：目录遍历 → 探测器注册表 → 项目列表
 // 本文件不认识任何具体生态：认得什么项目由 src/detectors/ 决定。
 import { existsSync, readdirSync } from 'node:fs'
-import { join, relative, resolve as resolvePath } from 'node:path'
+import { basename, join, relative, resolve as resolvePath } from 'node:path'
 import { matchExcludedBy } from './util.js'
 import { loadConfig } from './config.js'
 import { detectFacets, hasBuildFile, hasStrongBuildFile, collectExtraProjects } from './detectors/index.js'
@@ -144,6 +144,14 @@ export function scanDetailed(root, config = loadConfig(root)) {
 
   walk(root, '', 0, config, ctx)
 
+  // 根目录自身：被强探测器认领时它就是一个项目（单仓工作区：--root <repo> / 会话 cwd 就是仓库）。
+  // 此前只扫根"之内"，在 hs-cloud-mt 里执行 devctl list 会是空的。
+  // id 用 '.'（与 relPath 同口径，不会与子目录重名）；prefs.excluded 里的 '.' 仍然生效。
+  // 向下递归照旧：多模块 Maven / packages/* 子包依旧分别列出，多项目工作区的结果不变。
+  if (!ctx.excluded.has('.') && hasStrongBuildFile(root, { config, root })) {
+    ctx.out.unshift({ absPath: root, relPath: '.' })
+  }
+
   // extraRoots：workspace 根之外的额外扫描根
   for (const extra of config.extraRoots || []) {
     // 相对路径按**工作区根**解析，而不是进程 cwd：
@@ -190,7 +198,7 @@ export function scanDetailed(root, config = loadConfig(root)) {
 
     const project = {
       id: cand.relPath,
-      displayName: nodeFacet?.name && !hasMaven ? nodeFacet.name : cand.relPath,
+      displayName: cand.relPath === '.' ? basename(cand.absPath) : nodeFacet?.name && !hasMaven ? nodeFacet.name : cand.relPath,
       packageName: nodeFacet?.name || null,
       absPath: cand.absPath,
       kind: multi ? 'mixed' : hasMaven ? 'maven' : hasNode ? 'node' : 'other',
