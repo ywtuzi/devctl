@@ -43,9 +43,11 @@ DeepSeek Harness（DSH）的悬浮面板插件，是 [devctl](../README.md) 的 
 | `cordis.patch.yml` | 插入 `devctl-panel` 这一行 |
 | `core.js` | 定位并加载核心的公开接口（按顺序尝试 6 个位置） |
 | `index.js` | Host 半：注册 `/devctl-api/*`；读路径进程内走核心 API，写路径转 CLI |
-| `client.js` | Client 半：`__ModuleLoader__` 注册，渲染面板 / 控制台 / git 面板。顶部的 `__DEVCTL_LOGIC_BEGIN__/END__` 块是生成物，不要手改 |
-| `client-logic.js` | 面板纯逻辑（分组 / 时长 / 任务文案 / 搜索匹配），ESM，node 直接测试；`npm run client:sync` 内联进 `client.js`，CI 用 `client:check` 校验一致 |
-| `test/logic.mjs` | `client-logic.js` 的单元测试 |
+| `client/` | Client 半的源文件（不要改 `client.js`，改这里）。`_head.js` / `_tail.js` 是 `__ModuleLoader__` 工厂的头尾，中间按顺序是 `http.js`（请求）/ `css.js` / `locale.js` / `styles.js` / `dock-entry.js`（输入卡胶囊）/ `ui.js`（kv / 抽屉外壳 / 面包屑 / toast）/ `panel.js`（视图路由与轮询）/ `panel-list.js`、`panel-confirm.js`、`panel-console.js`（三个视图）/ `panel-git.js`、`git-branch-list.js`、`git-change-tree.js`、`git-history.js`、`git-drawers.js`（git 面板与它的三个抽屉）。除 `logic.js` 外都是 `client.js` 的逐字片段，不含函数边界 |
+| `client/logic.js` | 面板纯逻辑（分组 / 时长 / 任务文案 / 搜索匹配），ESM，node 直接测试；`scripts/build-client.mjs` 去掉 export 内联进 `client.js` 顶部 |
+| `client.js` | **生成物**（继续提交入库，DSH link 安装直接加载它）：`npm run client:sync` 由 `client/` 拼接生成，CI 用 `client:check` 校验一致 |
+| `test/logic.mjs` | `client/logic.js` 的单元测试 |
+| `test/client-load.mjs` | 用 node:vm 真正加载生成的 `client.js`：stub React / fetch，捕获注册的 Panel 与入口胶囊并渲染（含空状态） |
 | `locale/*.json` | 插件管理器里显示的标题与描述 |
 | `icon.svg` | 插件图标 |
 | `test/` | 边界测试 + 核心定位测试 |
@@ -240,7 +242,7 @@ CLI 侧同能力：`devctl git status|branches|files|log|fetch|pull|switch|updat
 
 | 改了什么 | 生效方式 |
 |---|---|
-| `client.js`（面板 UI） | **刷新页面** |
+| `client/`（面板 UI 源文件）→ 先 `npm run client:sync` 重新生成 `client.js` | **刷新页面** |
 | `index.js` / `core.js`（Host 半） | 插件管理器里停用→启用，或重启 DSH |
 | 核心 `src/*` | **重启 DSH** |
 | 核心 CLI（`bin/*`） | 无需处理：写操作本来就每次新起子进程 |
@@ -265,6 +267,12 @@ CLI 侧同能力：`devctl git status|branches|files|log|fetch|pull|switch|updat
 ```bash
 node test/boundary.mjs    # 边界：不许 import 核心内部 / 不许复制核心逻辑 / 清单完整性
 node test/resolve.mjs     # 核心定位：6 个候选顺序 + 版本校验
+node test/logic.mjs       # client/logic.js：面板纯逻辑
+node test/http.mjs        # HTTP：鉴权 / 同源 / Content-Type
+node test/client-load.mjs # 生成的 client.js 能在 vm 里注册并渲染（Panel / 入口胶囊 / 空状态）
+
+npm run client:sync       # 改了 client/ 之后重新生成 client.js（仓库根执行）
+npm run client:check      # CI：校验 client.js 与 client/ 一致
 ```
 
 在核心仓库根也可以直接 `npm run plugin:test`。
