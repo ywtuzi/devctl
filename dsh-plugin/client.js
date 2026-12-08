@@ -301,7 +301,9 @@ window.__ModuleLoader__.load({
 @media (hover: none) { .devctl-branch-actions { opacity: 1; pointer-events: auto; } }
 /* 骨架屏：git detail 加载期占位（纯 CSS 呼吸动画，零 JS 开销） */
 @keyframes devctl-shimmer { 0% { opacity: .45; } 50% { opacity: 1; } 100% { opacity: .45; } }
-.devctl-skel { border-radius: 6px; background: var(--dsw-alias-bg-layer-2); animation: devctl-shimmer 1.2s ease-in-out infinite; }
+/* 160ms 内加载完就不闪骨架：visibility 延迟到 160ms 后才可见，避免快速加载时"闪一下灰块"反而显得慢 */
+.devctl-skel { border-radius: 6px; background: var(--dsw-alias-bg-layer-2); visibility: hidden; animation: devctl-shimmer 1.2s ease-in-out infinite, devctl-skel-show 0s linear 160ms forwards; }
+@keyframes devctl-skel-show { to { visibility: visible; } }
 /* toast 入场：轻微下移淡入 */
 @keyframes devctl-toast-in { from { opacity: 0; transform: translateY(-6px); } to { opacity: 1; transform: none; } }
 .devctl-toast { animation: devctl-toast-in .18s ease-out; }

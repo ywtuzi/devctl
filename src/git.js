@@ -637,17 +637,31 @@ export async function gitDiffUntracked(absPath, path) {
 
 /* ------------------------------ 快照与操作表 ------------------------------ */
 
-/** 单仓 git 面板快照：三次 spawn 并行，墙钟 ≈ 最慢的那条；未跟踪文件行数用 fs 补齐 */
+/**
+ * 单仓 git 面板快照：三条命令并行，墙钟 ≈ 最慢的那条；未跟踪文件行数用 fs 补齐。
+ * timings 记录每段耗时（ms），随 /git-detail 返回——"面板打开慢"时能直接看到慢在哪一段，
+ * 不用像 2026-12-08 那样靠外部探针逐条 git 计时去猜。
+ */
 export async function gitSnapshot(absPath) {
+  const timings = {}
+  const timed = (key, promise) => {
+    const t = Date.now()
+    return promise.then((r) => {
+      timings[key] = Date.now() - t
+      return r
+    })
+  }
   const [status, branches, numstat] = await Promise.all([
-    gitStatusDetail(absPath),
-    gitBranches(absPath),
-    gitNumstat(absPath),
+    timed('statusMs', gitStatusDetail(absPath)),
+    timed('branchesMs', gitBranches(absPath)),
+    timed('numstatMs', gitNumstat(absPath)),
   ])
+  const t2 = Date.now()
   if (numstat.ok && status.ok && status.files) {
     numstat.worktree = { ...numstat.worktree, ...untrackedNumstat(absPath, status.files) }
   }
-  return { absPath, status, branches, numstat }
+  timings.untrackedMs = Date.now() - t2
+  return { absPath, status, branches, numstat, timings }
 }
 
 /**
