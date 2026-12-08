@@ -2090,14 +2090,16 @@ window.__ModuleLoader__.load({
                             ? [
                                 groupHead('git.staged', stagedFiles, 'staged', 'unstage', `− ${t('git.unstageAll')}`),
                                 // 两组相邻时在「待提交」组体底部画分隔线，与下一组的组头区分开
-                                h('div', { key: 'gb-staged', style: { ...styles.zoneBody, maxHeight: 'none', borderBottom: unstagedFiles.length ? '1px solid var(--dsw-alias-border-l1)' : 'none' } },
+                                // 组体不限高就不是滚动容器：必须把 zoneBody 的 overflow:auto + overscroll-behavior:contain 关掉，
+                                // 否则 Chrome 会在它这里截断滚动链（自己滚不动也不传给祖先），滚轮落在行上滚不动 .devctl-tree-scroll
+                                h('div', { key: 'gb-staged', style: { ...styles.zoneBody, maxHeight: 'none', overflow: 'visible', overscrollBehavior: 'auto', borderBottom: unstagedFiles.length ? '1px solid var(--dsw-alias-border-l1)' : 'none' } },
                                   treeRows(buildTree(stagedFiles), '', 0, 'staged')),
                               ]
                             : null,
                           unstagedFiles.length
                             ? [
                                 groupHead('git.unstaged', unstagedFiles, 'unstaged', 'stage', `＋ ${t('git.stageAll')}`),
-                                h('div', { key: 'gb-unstaged', style: { ...styles.zoneBody, maxHeight: 'none', borderBottom: 'none' } },
+                                h('div', { key: 'gb-unstaged', style: { ...styles.zoneBody, maxHeight: 'none', overflow: 'visible', overscrollBehavior: 'auto', borderBottom: 'none' } },
                                   treeRows(buildTree(unstagedFiles), '', 0, 'unstaged')),
                               ]
                             : null,
