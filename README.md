@@ -80,7 +80,7 @@ node /path/to/devctl/bin/devctl.js build my-api-service
 ## 当前发布状态
 
 - 新接手者先读 [HANDOFF.md](HANDOFF.md)。
-- Git tag：`devctl-v0.4.0`、`dsh-devctl-panel-v2.1.1`（下一个：`0.5.0` / `2.2.0`）；推 tag 后 CI 自动构建插件 bundle 并创建 GitHub Release
+- Git tag：`devctl-v0.4.0`、`dsh-devctl-panel-v2.1.1`、`devctl-v0.5.0`、`dsh-devctl-panel-v2.2.0`；推 tag 后 CI 自动构建插件 bundle 并创建 GitHub Release
   （附 bundle zip 与 release notes）。
 - 核心 npm 包名已规划为 `@ywtuzi/devctl`，`npm publish --dry-run` 已通过，但**尚未发布到 npm**。
 - 当前推荐直接从 Git 签出运行，或使用 `npm link` 本地链接；不需要 npm 账号。
@@ -384,7 +384,7 @@ const chunk = readLog(root, runId, { lines: 200 })  // 或 { offset } 做增量 
 ## DeepSeek Harness 面板
 
 `dsh-plugin/` 是**独立的第二个项目**（自己的 `package.json` / README / 测试）：
-右下角悬浮按钮 → 项目面板，展示运行中 / 打包中状态，运行与打包都要二次确认并显示将要执行的完整命令。
+输入框工具行左侧的「项目运行器」胶囊 → 项目面板，展示运行中 / 打包中状态，运行与打包都要二次确认并显示将要执行的完整命令。
 
 它不包含项目识别逻辑，只通过 `src/api.js` 使用核心；需要一个能独立分发的插件目录时：
 
@@ -396,14 +396,15 @@ npm run plugin:bundle          # 生成 dist/dsh-plugin（内含 vendor/ 核心�
 
 ## 路线图
 
-方向、优先级与验收标准见 [ROADMAP.md](ROADMAP.md)。当前基线：`@ywtuzi/devctl 0.5.0`（API v1）+
-`dsh-devctl-panel v2.2.0`。npm registry 发布仍待账号与凭据。
+方向、优先级与验收标准见 [ROADMAP.md](ROADMAP.md)。当前基线：`@ywtuzi/devctl 0.6.0`（API v1）+
+`dsh-devctl-panel v2.3.0`。npm registry 发布仍待账号与凭据。
 
 ## 测试
 
 ```bash
 npm test              # 核心：逐文件执行并设 90s 超时（参数 / 扫描 / 生命周期 / git…）
-npm run plugin:test   # 插件：边界 + 核心定位 + HTTP 鉴权/同源/Content-Type
+npm run plugin:test   # 插件：边界 + 核心定位 + 纯逻辑 + HTTP 鉴权/同源/Content-Type + client.js 加载渲染
+npm run client:check   # 插件 client.js 与 dsh-plugin/client/ 源文件一致（改 client/ 后用 client:sync 重新生成）
 npm run release:check # 版本、CHANGELOG、peerDependencies、发布必需文件
 npm run release:check:tag # 打 tag 前额外要求已清理 Unreleased 段
 npm run release:notes # 输出核心与插件当前版本的合并 release notes

@@ -3,42 +3,89 @@
 本仓有两个独立发版的项目：核心 `devctl` 与 DSH 面板插件 `dsh-devctl-panel`。
 版本号互不同步：插件只承诺核心的 `API_VERSION`（见 `src/api.js`）。
 
-## dsh-devctl-panel Unreleased
-
-### Fixed
-
-- git 面板的变更树把整个未跟踪目录当成一个不可展开的"文件"（`git status -unormal` 只报一条
-  `?? dir/`）：改为 `-uall` 逐文件列出，并用 fs 给未跟踪文件补行数（新文件 = 全是新增行；
-  二进制 / 超 512KB / 超 300 个文件不算）。实测一个显示为 `U +1` 的目录背后是 13 个文件、约 1900 行。
-
-### Fixed
-
-- **停止被 CLI 拒绝时面板仍报「已停止」**：服务端对 `/stop` 的 CLI 结果原样透传，身份无法校验的拒绝
-  （`stopped: false`）也是 HTTP 200，客户端此前只看状态码。现在解析 `results`：拒绝 → 错误提示并给出
-  手动处理命令（`taskkill /PID n /T /F` / `kill -9 n`）；`stopWarning` → 附带警告文案。三处停止按钮共用
-  一个 `stopRec`。起因：今早旧版守护拉起的 run 没有 `pidIdentity`，点停止后进程树全部存活、端口一直被占。
-- 守护 / 构建收尾不再把 stop 写下的 `stale` 覆盖成 `failed` / `exited`（与 `stopped` 同为终态）。
-
-### Added
-
-- 提交记录可展开：点提交行 → 该提交改了哪些文件（含 +N −M），点文件 → 在该提交里的差异（复用 diff 抽屉，
-  标题带 `@ sha`）。核心新增 `gitCommitFiles(sha)`（`--first-parent`，合并提交也能列出带进来的文件）与
-  `gitShowFile(sha, path)`，经 `api.js` 公开；插件新增 `/git-commit` 路由，`/git-diff` 支持 `rev`。
-  sha 只认 7–40 位十六进制（`isSafeSha`），路由层直接拒绝选项注入。
-- 键盘：提交框 `Ctrl/Cmd+Enter` 提交、`Esc` 取消（裸 Enter 保留换行）；git 面板内 `Esc` 逐层退出
-  （diff 抽屉 → 提交草稿 → 面板）。
-- 变更树按状态过滤：点顶部的状态 chip 或文件行的状态字母 = 只看该状态（可多选，再点取消，
-  `× 清除过滤` 复位）；头部与 chip 的计数始终是总数，树头显示 `显示 N / 总 M`。
-- git 详情客户端内存缓存：重开同一项目先用上次快照渲染（头部标"同步中"），数据到了整体替换，
-  消掉每次打开约 1 秒的空白。
+## 未发布（refactor/plugin-client-split）
 
 ### Changed
 
-- git 面板头部第二行改为带标签的完整口径：`跟踪 origin/main · 21 变更文件（8 修改 · 13 未跟踪）`，
-  不再只露一个未跟踪数。
-- 「更新 (pull)」在已与远端同步时禁用并提示原因；接下来该点哪个按钮（落后→更新 / 领先→推送 /
-  有暂存→提交）一眼可判。
+- 插件 Client 半改为**构建期拼接**：源文件拆到 `dsh-plugin/client/`（18 个文件：17 个逐字片段 + 1 个 logic），
+  `npm run client:sync` 生成 `client.js`，CI 用 `client:check` 校验一致。单文件
+  2756 行 → 片段最大 402 行，`Panel` 1950 行 → 210 行（GitPanel / GitChangeTree /
+  GitBranchList / GitHistory / GitDrawers / ProjectList / ConfirmDrawer / Console 各自持有状态）。
+  替代原 `sync-client-logic.mjs`（同一思路扩到整个 client）。
+- 面板 i18n 补齐：散落硬编码中文全部入 locale，zh/en 各 234 键，新增 `test/locale.mjs` 守平。
 
+### Fixed
+
+- 面板空状态/搜索无匹配时引用未声明的 `q`（应为 `query`）导致 ReferenceError。
+- 拆组件时漏掉的根节点 `position:relative` / `width:height:100%`：absolute 覆盖层
+  （git / 控制台 / 抽屉 / toast）失去定位基准。
+- 删除死样式（`resize` / `notice` / `zoneStaged`）与无意义 effect 依赖 `open`。
+
+### Removed
+
+- `/git-detail` 响应里的 `timings` / `fromCache` 排障埋点（未进 UI，不进业务契约）。
+- 变更树高度拖拽的 localStorage 持久化与双击重置（保留拖拽本身）。
+
+## devctl 0.6.0 — 2026-12-07
+
+### Added
+
+- 单仓工作区可识别：根目录自身被强探测器认领（pom.xml / package.json 等）时以 id `.` 列为项目，
+  显示名取目录 basename；`--root <repo>` / 会话 cwd 就是仓库时不再列空。多项目工作区结果不变，
+  嵌套子项目照旧递归列出；`prefs.excluded` 含 `.` 仍可剔除。
+- `gitCommitFiles(sha)`：某提交改了哪些文件（numstat）。`--first-parent` 口径——合并提交默认的组合差异
+  几乎总是空清单，与第一父提交比才是「这次合并带进来了什么」。
+- `gitShowFile(sha, path)`：单文件在某提交里的 unified diff，同样 `--first-parent`（实测一个 +1 −51 的文件
+  在合并提交上默认 `git show` 为 0 行）。
+- `isSafeSha`：sha 只认 7–40 位十六进制，彻底排除选项注入。以上均经 `src/api.js` 公开（API v1 新增导出）。
+
+### Fixed
+
+- `gitStatusDetail` 改用 `git status -uall`：未跟踪目录逐文件列出，不再把整个目录报成一条 `?? dir/`；
+  `gitSnapshot` 用 fs 给未跟踪文件补行数（新文件 = 全是新增行；二进制 / >512KB / >300 文件不算）。
+  实测一个显示为 `U +1` 的目录背后是 13 个文件、约 1900 行。
+- 守护 / 构建收尾不再把 stop 写下的 `stale` 覆盖成 `failed` / `exited`（与 `stopped` 同为终态）。
+
+## dsh-devctl-panel 2.3.0 — 2026-12-07
+
+### Added
+
+- 提交记录可展开：点提交行 → 该提交改了哪些文件（含 +N −M），点文件 → 该提交内的差异（复用 diff 抽屉，
+  标题带 `@ sha`）。新增 `/git-commit` 路由，`/git-diff` 支持 `rev`；sha 形状校验在路由层，非法直接 400。
+- 变更树按状态过滤：点状态 chip 或文件行的状态字母 = 只看该状态（可多选，再点取消，`× 清除过滤` 复位）；
+  头部与 chip 的计数始终是总数，树头显示 `显示 N / 总 M`。
+- git 详情客户端内存缓存：重开同一项目先用上次快照渲染（头部标「同步中」），数据到了整体替换，
+  消掉每次打开约 1 秒的空白。
+- 键盘：提交框 `Ctrl/Cmd+Enter` 提交、`Esc` 取消（裸 Enter 保留换行）；git 面板内 `Esc` 逐层退出。
+- 变更树默认最高 320px、内部滚动（20+ 文件不再把整页拉长）；底边可拖拽调整（120–1600px，记忆到
+  localStorage），双击恢复默认。
+- 入口按钮固定在输入卡工具行左侧（`+` / 权限模式右边）：挂宿主 `conversation.input.left` 列表插槽，
+  外观与宿主统计胶囊同款；位置由宿主排版，窗口缩放不漂、不遮挡任何内容。**新会话（hero 首页）与进行中的
+  会话都显示**——底部状态行 `conversation.composer.dock` 只在 composer 变体渲染，不能用。点击为开关：
+  devctl tab 已激活且侧栏展开时折叠侧栏，否则打开 / 聚焦。
+- 骨架屏延迟 160ms 显示，快速加载不再闪灰块。
+
+### Fixed
+
+- **面板固定看宿主启动目录的工作区**（在 `gitClone` 启动就永远只看 `gitClone`）：现在每个请求带当前会话
+  的 `sessionId`，服务端以宿主记录的会话工作目录（`SessionHeader.cwd`，非客户端自报）**直接作为工作区根**——
+  不向上爬，否则 `gitClone/CSEI` 里开的会话会被父目录的 `devctl.config.json` 吞掉；cwd 目录已不存在时才向上找标记。
+  显式配置 `root` 仍优先，无会话 / 未知会话退回宿主默认目录。`/config` 新增回显 `sessionId` / `baseSource`。
+  顺带统一了 `root` 的路径分隔符（起点目录不存在时曾返回反斜杠）。
+- **停止被 CLI 拒绝时面板仍报「已停止」**：服务端对 `/stop` 的 CLI 结果原样透传，身份无法校验的拒绝
+  （`stopped: false`）也是 HTTP 200，客户端此前只看状态码。现在解析 `results`：拒绝 → 错误提示并给出
+  手动处理命令（`taskkill /PID n /T /F` / `kill -9 n`）；`stopWarning` → 附带警告文案。三处停止按钮共用
+  一个 `stopRec`。起因：旧版守护拉起的 run 没有 `pidIdentity`，点停止后进程树全部存活、端口一直被占。
+- 合并提交里点文件看不到 diff（核心 `gitShowFile` 口径修复，见 0.6.0）。
+- 入口按钮从未渲染：`styles` 原声明在 `Panel` 内部，入口组件引用 `styles.layer` 必然 `ReferenceError`，
+  在 `shell.overlay` 槽位里静默崩溃；已提到工厂作用域（该浮层随后整体改为底部状态行入口）。
+- 变更树滚轮落在行上滚不动、只有滚动条区能滚：组体复用了 `zoneBody` 的 `overflow: auto` +
+  `overscroll-behavior: contain`，Chrome 在自身滚不动的滚动容器上也截断滚动链；组体改为 `overflow: visible`。
+
+### Changed
+
+- git 面板头部第二行改为带标签的完整口径：`跟踪 origin/main · 21 变更文件（8 修改 · 13 未跟踪）`。
+- 「更新 (pull)」在已与远端同步时禁用并提示原因；接下来该点哪个按钮一眼可判。
 ## devctl 0.5.0 — 2026-12-07
 
 ### Added

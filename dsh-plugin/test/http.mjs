@@ -215,6 +215,88 @@ try {
   assert.equal(r.data.root, root.replace(/\\/g, '/'))
   assert.equal(r.data.coreError, null)
 
+  // 5c) 工作区根跟会话走：不配 root 时，按请求带的 sessionId 查宿主 SessionHeader.cwd 作为起点向上找配置；
+  //     未知会话 / 不带 sessionId 退回宿主默认目录。路径来自宿主会话记录，客户端不能自报目录。
+  {
+    const ws2 = join(root, 'ws2')
+    // 注意：核心扫描只看根目录"之内"，根本身不作为项目候选（scan.js 的既定语义）——
+    // 所以夹具把项目放在会话 cwd 的子目录里，与 CSEI 这类多项目工作区同构
+    mkdirSync(join(ws2, 'svc', 'app'), { recursive: true })
+    writeFileSync(join(ws2, 'svc', 'app', 'package.json'), JSON.stringify({ name: 'app', scripts: { dev: 'node server.js' } }), 'utf8')
+    writeFileSync(join(ws2, 'devctl.config.json'), JSON.stringify({ maxDepth: 2, exclude: [], overrides: {} }), 'utf8')
+    const sessions = {
+      get(id) {
+        // 会话 b 在 ws2/svc 里创建；会话 c 在一个没有任何 devctl 标记的目录里
+        if (id === 'session-b') return { header: { cwd: join(ws2, 'svc') } }
+        if (id === 'session-c') return { header: { cwd: join(ws2, 'nowhere') } }
+        return undefined
+      },
+    }
+    // 与真实宿主同口径：sessions 只能经 ctx.get('sessions') 取到；直接属性访问会抛（未声明 inject）
+    apply(
+      {
+        ...ctx,
+        get(name) {
+          if (name === 'sessions') return sessions
+          return ctx.get(name)
+        },
+        webServer: {
+          register(def) {
+            handler = def.handler
+          },
+        },
+      },
+      { corePath: REPO },
+    )
+    // 新 apply = 新会话令牌：重新握手拿 cookie
+    let s = await request('/session')
+    assert.equal(s.status, 200)
+    const cookie2 = s.headers['set-cookie'].split(';')[0]
+    const hdr = { cookie: cookie2 }
+
+    s = await request('/config?sessionId=session-b', { headers: hdr })
+    assert.equal(s.status, 200)
+    assert.equal(s.data.sessionId, 'session-b')
+    assert.equal(s.data.base, join(ws2, 'svc').replace(/\\/g, '/'), 'base 应是会话 b 的 cwd')
+    // 会话工作区 = cwd 本身：ws2 和外层都有 devctl.config.json / .devctl，但一个都不能"向上爬"到——
+    // 否则 CSEI 这类 gitClone 的子工作区会被父目录吞掉，面板永远显示父工作区的项目
+    assert.equal(s.data.baseSource, 'session')
+    assert.equal(s.data.root, join(ws2, 'svc').replace(/\\/g, '/'), '会话 cwd 就是根，不向上找父目录的配置')
+    assert.equal(s.data.rootSource, 'session')
+
+    s = await request('/projects?sessionId=session-b', { headers: hdr })
+    assert.equal(s.status, 200)
+    const ids = s.data.projects.map((p) => p.id)
+    assert.deepEqual(ids, ['app'], '会话 b 只看到自己工作区（svc）里的 app')
+    assert.equal(s.data.root, join(ws2, 'svc').replace(/\\/g, '/'))
+
+    s = await request('/config?sessionId=session-c', { headers: hdr })
+    assert.equal(s.status, 200, '会话 cwd 目录不存在时仍能回退（向上找标记）')
+    assert.equal(s.data.baseSource, 'session-missing')
+    assert.equal(s.data.root, ws2.replace(/\\/g, '/'), 'cwd 目录缺失：沿路径向上找到 ws2 的 devctl.config.json')
+    assert.equal(s.data.rootSource, 'config-file')
+
+    s = await request('/config?sessionId=no-such-session', { headers: hdr })
+    assert.equal(s.data.sessionId, 'no-such-session')
+    assert.equal(s.data.root, root.replace(/\\/g, '/'), '未知会话退回宿主默认目录 → 外层工作区')
+
+    s = await request('/config', { headers: hdr })
+    assert.equal(s.data.sessionId, null)
+    assert.equal(s.data.root, root.replace(/\\/g, '/'), '不带 sessionId 同样退回宿主默认目录')
+
+    s = await request(`/git-detail?id=app&sessionId=session-b`, { headers: hdr })
+    assert.equal(s.status, 200, '会话 b 的工作区里有 app')
+    s = await request(`/git-detail?id=web&sessionId=session-b`, { headers: hdr })
+    assert.equal(s.status, 404, '项目 id 必须落在该会话的工作区里：会话 b 看不到外层的 web')
+    // 原来的 apply 显式配了 root：会话参数不得覆盖显式配置
+    apply(ctx, { root, corePath: REPO })
+    s = await request('/session')
+    const cookie3 = s.headers['set-cookie'].split(';')[0]
+    s = await request('/config?sessionId=session-b', { headers: { cookie: cookie3 } })
+    assert.equal(s.data.rootSource, 'config')
+    assert.equal(s.data.root, root.replace(/\\/g, '/'), '显式 cfg.root 优先于会话 cwd')
+  }
+
   // 6) 工作区根推导：强标记 devctl.config.json 优先；核心签出里陈旧的 .devctl 不能让核心目录自己成为根
   {
     const ws = makeTmp('devctl-wsroot-')

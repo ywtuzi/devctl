@@ -66,6 +66,9 @@ assert.equal(
 const client = readFileSync(join(PLUGIN, 'client.js'), 'utf8')
 assert.ok(client.includes('__ModuleLoader__.load('), 'client.js 必须以 __ModuleLoader__ 注册')
 assert.ok(client.includes("id: 'dsh-devctl-panel'"), 'client.js 的 id 必须与默认插件 id 一致')
+// client.js 是生成物：源文件在 client/，旧的内联机制（client-logic.js）已退役
+assert.ok(existsSync(join(PLUGIN, 'client', '_head.js')) && existsSync(join(PLUGIN, 'client', '_tail.js')), 'client.js 的源文件 dsh-plugin/client/ 必须存在')
+assert.equal(existsSync(join(PLUGIN, 'client-logic.js')), false, 'client-logic.js 已并入 client/logic.js，不应再存在')
 
 // 7) locale 文件是合法 JSON（插件管理器要读）
 for (const f of readdirSync(join(PLUGIN, 'locale'))) {

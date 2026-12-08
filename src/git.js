@@ -504,11 +504,12 @@ export async function gitCommitFiles(absPath, sha) {
 
 /**
  * 单文件在某个提交里的 unified diff（git show <sha> -- path）。
- * 合并提交默认走 --cc 组合差异；没有 textual 变化的文件返回空输出，面板按"无文本差异"展示。
+ * --first-parent 与 gitCommitFiles 同口径：合并提交默认走 --cc 组合差异，对几乎所有文件都是空输出
+ * （实测一个 +1 −51 的文件在合并提交上 show 为 0 行），与第一父提交比才是"这次合并带给该文件的变化"。
  */
 export async function gitShowFile(absPath, sha, path) {
   if (!isSafeSha(sha)) return { ok: false, error: 'invalid sha' }
-  return git(absPath, ['show', '--no-color', '--unified=3', sha, '--', path], 30000)
+  return git(absPath, ['show', '--no-color', '--unified=3', '--first-parent', sha, '--', path], 30000)
 }
 
 /* ------------------------------ numstat：行数统计 ------------------------------ */
@@ -636,7 +637,10 @@ export async function gitDiffUntracked(absPath, path) {
 
 /* ------------------------------ 快照与操作表 ------------------------------ */
 
-/** 单仓 git 面板快照：三次 spawn 并行，墙钟 ≈ 最慢的那条；未跟踪文件行数用 fs 补齐 */
+/**
+ * 单仓 git 面板快照：三条命令并行，墙钟 ≈ 最慢的那条；未跟踪文件行数用 fs 补齐。
+ * 返回 { absPath, status, branches, numstat }。
+ */
 export async function gitSnapshot(absPath) {
   const [status, branches, numstat] = await Promise.all([
     gitStatusDetail(absPath),

@@ -1,5 +1,5 @@
-// client-logic.js：面板「决定显示什么」的纯逻辑。这里能测是因为它不碰 React / DOM；
-// client.js 顶部的生成块由 scripts/sync-client-logic.mjs 保持与本文件一致（CI 用 --check 校验）。
+// client/logic.js：面板「决定显示什么」的纯逻辑。这里能测是因为它不碰 React / DOM；
+// scripts/build-client.mjs 把它内联进生成的 client.js 顶部（npm run client:check 校验一致）。
 import assert from 'node:assert/strict'
 import {
   ANSI_RE,
@@ -18,7 +18,19 @@ import {
   taskText,
   verbOf,
   stopOutcome,
-} from '../client-logic.js'
+  buildTree,
+  numstatOf,
+  statOf,
+  countTree,
+  collectPaths,
+  applyStateFilter,
+  sortLocals,
+  filterRemotes,
+  hasRemoteTwin,
+  diffLineKind,
+  diffCounts,
+  instanceIndex,
+} from '../client/logic.js'
 
 // 翻译函数桩：查得到就翻译，查不到原样返回 key（面板 i18n 约定）
 const dict = { 'task.build': '打包', 'task.debug': '调试', 'platform.h5': 'H5', build: '构建', run: '运行' }
@@ -131,5 +143,112 @@ assert.equal(o5.warning, '进程在等待窗口内未退出')
 assert.equal(stopOutcome([]).ok, false, '空结果不能当成功')
 assert.equal(stopOutcome(undefined).ok, false)
 assert.equal(stopOutcome([null, { stopped: true }]).ok, true, 'null 项被忽略')
+
+// ---- git 面板下沉的纯逻辑 ----
+// buildTree：目录链建树，文件落在直接父目录
+const files = [
+  { path: 'src/a.js', state: 'modified', staged: false },
+  { path: 'src/pages/u/c.js', state: 'added', staged: true },
+  { path: 'src/b.js', state: 'untracked', staged: false },
+  { path: 'root.txt', state: 'deleted', staged: false },
+]
+const tree = buildTree(files)
+assert.deepEqual(tree.files.map((f) => f.path), ['root.txt'], '根级文件留在根')
+assert.deepEqual([...tree.dirs.keys()], ['src'])
+const src = tree.dirs.get('src')
+assert.deepEqual(src.files.map((f) => f.path), ['src/a.js', 'src/b.js'])
+assert.deepEqual([...src.dirs.keys()], ['pages'])
+assert.deepEqual([...src.dirs.get('pages').dirs.keys()], ['u'])
+assert.equal(src.dirs.get('pages').files.length, 0, '单链目录的中间层没有文件')
+assert.equal(buildTree(null).files.length, 0)
+
+// numstatOf / statOf：按区取；缺失或 ok=false 一律 null
+const data = { numstat: { ok: true, staged: { 'src/pages/u/c.js': { add: 3, del: 0 } }, worktree: { 'src/a.js': { add: 1, del: 2 }, 'src/b.js': { add: null, del: null } } } }
+assert.deepEqual(numstatOf(data, 'staged'), { 'src/pages/u/c.js': { add: 3, del: 0 } })
+assert.deepEqual(statOf(data, 'staged', 'src/pages/u/c.js'), { add: 3, del: 0 })
+assert.equal(statOf(data, 'worktree', 'src/b.js').add, null, '二进制文件 add/del 为 null，原样返回由调用方判空')
+assert.equal(statOf(data, 'staged', 'nope.js'), null)
+assert.equal(numstatOf({}, 'staged'), null)
+assert.equal(numstatOf({ numstat: { ok: false } }, 'worktree'), null)
+assert.equal(statOf(null, 'staged', 'src/a.js'), null)
+
+// countTree：聚合文件数与 +/− 行数；has 表示子树内有 numstat
+const agg = countTree(tree, data, 'staged')
+assert.equal(agg.n, 4, '整棵树 4 个文件')
+assert.equal(agg.add, 3)
+assert.equal(agg.del, 0)
+assert.equal(agg.has, true)
+const aggWt = countTree(tree, data, 'worktree')
+assert.deepEqual(aggWt, { n: 4, add: 1, del: 2, has: true }, '二进制文件（add/del 为 null）按 0 计')
+assert.deepEqual(countTree(tree, { numstat: { ok: true, staged: {} } }, 'staged'), { n: 4, add: 0, del: 0, has: false }, '映射里没有树内文件 → has=false，界面退回显示文件数')
+assert.deepEqual(countTree(tree, {}, 'staged'), { n: 4, add: 0, del: 0, has: false }, '没有 numstat 时仍给文件数')
+
+// collectPaths：子树全部路径
+assert.deepEqual(collectPaths(src).sort(), ['src/a.js', 'src/b.js', 'src/pages/u/c.js'])
+assert.deepEqual(collectPaths({ dirs: new Map(), files: [] }), [])
+
+// applyStateFilter：空集合不过滤；按 state 过滤；计数口径由调用方决定
+const filter = new Set(['modified', 'untracked'])
+assert.equal(applyStateFilter(files, new Set()), files, '不过滤时返回原数组引用')
+assert.deepEqual(applyStateFilter(files, filter).map((f) => f.path), ['src/a.js', 'src/b.js'])
+assert.deepEqual(applyStateFilter(files, null), files)
+
+// sortLocals / filterRemotes：搜索词大小写不敏感；当前分支置顶，其余按名排序；只影响展示列表
+const locals = [
+  { name: 'zebra', current: false },
+  { name: 'main', current: true },
+  { name: 'Alpha', current: false },
+  { name: 'feature/x', current: false },
+]
+assert.deepEqual(sortLocals(locals, '').map((b) => b.name), ['main', 'Alpha', 'feature/x', 'zebra'], '当前置顶，其余按名')
+assert.deepEqual(sortLocals(locals, 'FEAT').map((b) => b.name), ['feature/x'])
+assert.deepEqual(sortLocals(locals, 'a').map((b) => b.name), ['main', 'Alpha', 'feature/x', 'zebra'], '按子串匹配：feature/x 也含 a')
+assert.deepEqual(sortLocals(null, 'x'), [])
+assert.deepEqual(filterRemotes([{ name: 'origin/main' }, { name: 'up/dev' }], 'DEV').map((r) => r.name), ['up/dev'])
+assert.deepEqual(filterRemotes([{ name: 'origin/main' }], '').length, 1)
+
+// hasRemoteTwin：远端同名分支判定（origin/x ↔ x；不能把 origin/xy 当成 x 的孪生）
+const remotes = ['origin/main', 'origin/feature/x', 'upstream/other']
+assert.equal(hasRemoteTwin(remotes, 'main'), true)
+assert.equal(hasRemoteTwin(remotes, 'feature/x'), true)
+assert.equal(hasRemoteTwin(remotes, 'other'), true)
+assert.equal(hasRemoteTwin(['origin/xy'], 'x'), false, '只认 /name 结尾，不做前缀匹配')
+assert.equal(hasRemoteTwin(remotes, 'feature'), false, '中间路径段不算同名')
+assert.equal(hasRemoteTwin(remotes, 'mai'), false)
+assert.equal(hasRemoteTwin([], 'main'), false)
+
+// diffLineKind / diffCounts：unified diff 行分类（着色判定）
+assert.equal(diffLineKind('@@ -1,3 +1,4 @@'), 'hunk')
+assert.equal(diffLineKind('+++ b/x.js'), 'meta')
+assert.equal(diffLineKind('--- a/x.js'), 'meta')
+assert.equal(diffLineKind('+const a = 1'), 'add')
+assert.equal(diffLineKind('-const b = 2'), 'del')
+assert.equal(diffLineKind(' const c = 3'), 'ctx')
+assert.equal(diffLineKind('diff --git a/x b/x'), 'skip')
+assert.equal(diffLineKind('index 1a2b..3c4d 100644'), 'skip')
+assert.equal(diffLineKind('\\ No newline at end of file'), 'skip')
+assert.equal(diffLineKind(''), 'ctx')
+const uni = ['diff --git a/x b/x', 'index 1..2', '--- a/x', '+++ b/x', '@@ -1 +1 @@', '-old', '+new', '+new2', ' ctx', '\\ eof'].join('\n')
+assert.deepEqual(diffCounts(uni), { plus: 2, minus: 1 }, '+++/--- 文件头不计入')
+assert.deepEqual(diffCounts(''), { plus: 0, minus: 0 })
+assert.deepEqual(diffCounts(undefined), { plus: 0, minus: 0 })
+
+// instanceIndex：/status 的 running 按任务 kind 拆成运行中 / 打包中
+const ps = [{ id: 'web', tasks: [{ name: 'dev', kind: 'run' }, { name: 'build', kind: 'build', label: '构建' }] }]
+const running = [
+  { runId: 'a', projectId: 'web', task: 'dev' },
+  { runId: 'b', projectId: 'web', task: 'build' },
+  { runId: 'c', projectId: 'ghost', task: 'dev' },
+]
+const ix = instanceIndex(ps, running)
+assert.deepEqual(ix.runInstances.map((r) => r.runId), ['a', 'c'], '未知项目的任务按 run 处理')
+assert.deepEqual(ix.buildInstances.map((r) => r.runId), ['b'])
+assert.equal(ix.buildInstances[0].label, '构建', '带上任务 label')
+assert.equal(ix.runningByProject.web.runId, 'a')
+assert.equal(ix.runningByProject.ghost.runId, 'c')
+assert.equal(ix.buildingByProject.web.length, 1)
+assert.deepEqual(instanceIndex([], []).runInstances, [])
+assert.equal(ix.taskDefOf('web', 'build').kind, 'build')
+assert.equal(ix.taskDefOf('web', 'nope'), undefined)
 
 console.log('logic.mjs OK')
