@@ -3,29 +3,6 @@
 本仓有两个独立发版的项目：核心 `devctl` 与 DSH 面板插件 `dsh-devctl-panel`。
 版本号互不同步：插件只承诺核心的 `API_VERSION`（见 `src/api.js`）。
 
-## 未发布（refactor/plugin-client-split）
-
-### Changed
-
-- 插件 Client 半改为**构建期拼接**：源文件拆到 `dsh-plugin/client/`（18 个文件：17 个逐字片段 + 1 个 logic），
-  `npm run client:sync` 生成 `client.js`，CI 用 `client:check` 校验一致。单文件
-  2756 行 → 片段最大 402 行，`Panel` 1950 行 → 210 行（GitPanel / GitChangeTree /
-  GitBranchList / GitHistory / GitDrawers / ProjectList / ConfirmDrawer / Console 各自持有状态）。
-  替代原 `sync-client-logic.mjs`（同一思路扩到整个 client）。
-- 面板 i18n 补齐：散落硬编码中文全部入 locale，zh/en 各 234 键，新增 `test/locale.mjs` 守平。
-
-### Fixed
-
-- 面板空状态/搜索无匹配时引用未声明的 `q`（应为 `query`）导致 ReferenceError。
-- 拆组件时漏掉的根节点 `position:relative` / `width:height:100%`：absolute 覆盖层
-  （git / 控制台 / 抽屉 / toast）失去定位基准。
-- 删除死样式（`resize` / `notice` / `zoneStaged`）与无意义 effect 依赖 `open`。
-
-### Removed
-
-- `/git-detail` 响应里的 `timings` / `fromCache` 排障埋点（未进 UI，不进业务契约）。
-- 变更树高度拖拽的 localStorage 持久化与双击重置（保留拖拽本身）。
-
 ## devctl 0.6.0 — 2026-12-07
 
 ### Added
@@ -46,6 +23,10 @@
   实测一个显示为 `U +1` 的目录背后是 13 个文件、约 1900 行。
 - 守护 / 构建收尾不再把 stop 写下的 `stale` 覆盖成 `failed` / `exited`（与 `stopped` 同为终态）。
 
+### Removed
+
+- `gitSnapshot()` 不再返回 `timings`（分段耗时只用于一次性定位「面板打开慢」，没有任何消费方）。
+
 ## dsh-devctl-panel 2.3.0 — 2026-12-07
 
 ### Added
@@ -57,8 +38,7 @@
 - git 详情客户端内存缓存：重开同一项目先用上次快照渲染（头部标「同步中」），数据到了整体替换，
   消掉每次打开约 1 秒的空白。
 - 键盘：提交框 `Ctrl/Cmd+Enter` 提交、`Esc` 取消（裸 Enter 保留换行）；git 面板内 `Esc` 逐层退出。
-- 变更树默认最高 320px、内部滚动（20+ 文件不再把整页拉长）；底边可拖拽调整（120–1600px，记忆到
-  localStorage），双击恢复默认。
+- 变更树默认最高 320px、内部滚动（20+ 文件不再把整页拉长）；底边可拖拽调整（120–1600px）。
 - 入口按钮固定在输入卡工具行左侧（`+` / 权限模式右边）：挂宿主 `conversation.input.left` 列表插槽，
   外观与宿主统计胶囊同款；位置由宿主排版，窗口缩放不漂、不遮挡任何内容。**新会话（hero 首页）与进行中的
   会话都显示**——底部状态行 `conversation.composer.dock` 只在 composer 变体渲染，不能用。点击为开关：
@@ -81,11 +61,29 @@
   在 `shell.overlay` 槽位里静默崩溃；已提到工厂作用域（该浮层随后整体改为底部状态行入口）。
 - 变更树滚轮落在行上滚不动、只有滚动条区能滚：组体复用了 `zoneBody` 的 `overflow: auto` +
   `overscroll-behavior: contain`，Chrome 在自身滚不动的滚动容器上也截断滚动链；组体改为 `overflow: visible`。
+- 空状态 / 搜索无匹配时引用未声明的 `q`（应为 `query`），渲染即 `ReferenceError`，空状态卡片从未显示过。
+- 拆组件时根节点丢了 `position:relative` 与 `width/height:100%`：absolute 覆盖层（git / 控制台 /
+  抽屉 / toast）失去定位基准、列表体无高度可分。已在 `styles.panel` 补回并加回归断言。
+- 从 git 面板 / 控制台返回列表后搜索词与展开项被清空（`ProjectList` 被卸载）；改为隐藏不卸载。
 
 ### Changed
 
 - git 面板头部第二行改为带标签的完整口径：`跟踪 origin/main · 21 变更文件（8 修改 · 13 未跟踪）`。
 - 「更新 (pull)」在已与远端同步时禁用并提示原因；接下来该点哪个按钮一眼可判。
+- **Client 半改为构建期拼接**：源文件拆到 `dsh-plugin/client/`（18 个文件：17 个逐字片段 +
+  `logic.js`），`scripts/build-client.mjs` 拼成 `client.js`（生成物继续入库，DSH link 安装直接加载），
+  CI 用 `client:check` 守一致；替代只内联逻辑块的 `sync-client-logic.mjs`。`Panel` 1950 → 217 行，
+  `GitPanel` / `GitChangeTree` / `GitBranchList` / `GitHistory` / `GitDrawers` / `ProjectList` /
+  `ConfirmDrawer` / `Console` 各自持有 state（控制台 1s tick 不再全面板重算）。
+- 纯逻辑（目录树 / numstat 聚合 / 行分类 / 分支排序过滤 / 实例索引）下沉 `client/logic.js`，可 node 直测。
+- i18n 补齐：散落硬编码中文全部入 locale，zh/en 各 234 键；新增 `test/locale.mjs` 守平。
+
+### Removed
+
+- `/git-detail` 响应里的 `timings` / `fromCache` 排障埋点（UI 从未消费，30s 缓存命中时还会用旧计时配新 `scanMs`）。
+- 变更树高度拖拽的 localStorage 持久化与双击重置（保留拖拽本身）。
+- 死样式 `resize` / `notice` / `zoneStaged`，以及控制台 tail effect 里指向已删除 state 的 `open` 依赖。
+
 ## devctl 0.5.0 — 2026-12-07
 
 ### Added
