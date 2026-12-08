@@ -403,6 +403,7 @@ window.__ModuleLoader__.load({
     'git.showAtCommit': '查看该提交中的差异',
     'git.commitNoFiles': '该提交没有文本文件变更（如合并提交）',
     'git.commitKeys': 'Ctrl+Enter 提交 · Esc 取消',
+    'git.treeResizeTip': '拖动调整变更列表高度，双击恢复默认',
     'git.pullNone': '已与远端同步，没有新提交可拉取',
           'git.detached': 'detached HEAD',
           'git.nonGit': '该目录不是 git 仓库',
@@ -553,6 +554,7 @@ window.__ModuleLoader__.load({
     'git.showAtCommit': 'Show diff in this commit',
     'git.commitNoFiles': 'No textual file changes in this commit (e.g. a merge)',
     'git.commitKeys': 'Ctrl+Enter to commit · Esc to cancel',
+    'git.treeResizeTip': 'Drag to resize the change list, double-click to reset',
     'git.pullNone': 'Up to date with remote, nothing to pull',
           'git.detached': 'detached HEAD',
           'git.nonGit': 'not a git repository',
@@ -682,6 +684,40 @@ window.__ModuleLoader__.load({
           const [gitCollapsedDirs, setGitCollapsedDirs] = useState(() => new Set())
           // 远端分支默认收起（本地分支常看，远端只在需要切/建分支时展开）
           const [gitRemoteOpen, setGitRemoteOpen] = useState(false)
+          // 变更树高度：null = 默认上限；拖底边调整（记忆到 localStorage），双击底边恢复默认
+          const GIT_TREE_DEFAULT_H = 320
+          const GIT_TREE_MIN_H = 120
+          const GIT_TREE_MAX_H = 1600
+          const GIT_TREE_H_KEY = 'devctl.panel.gitTreeHeight'
+          const [gitTreeH, setGitTreeH] = useState(() => {
+            try {
+              const v = Number(localStorage.getItem(GIT_TREE_H_KEY))
+              return v >= GIT_TREE_MIN_H && v <= GIT_TREE_MAX_H ? v : null
+            } catch {
+              return null
+            }
+          })
+          const startTreeResize = (ev) => {
+            ev.preventDefault()
+            const startY = ev.clientY
+            const startH = gitTreeH || GIT_TREE_DEFAULT_H
+            const el = ev.currentTarget
+            try { el.setPointerCapture(ev.pointerId) } catch { /* 老浏览器无 pointer capture：仍可拖，只是出界后停 */ }
+            let latest = startH
+            const move = (m) => {
+              latest = Math.min(Math.max(startH + m.clientY - startY, GIT_TREE_MIN_H), GIT_TREE_MAX_H)
+              setGitTreeH(latest)
+            }
+            const up = () => {
+              el.removeEventListener('pointermove', move)
+              el.removeEventListener('pointerup', up)
+              el.removeEventListener('pointercancel', up)
+              try { localStorage.setItem(GIT_TREE_H_KEY, String(latest)) } catch { /* 隐私模式 */ }
+            }
+            el.addEventListener('pointermove', move)
+            el.addEventListener('pointerup', up)
+            el.addEventListener('pointercancel', up)
+          }
           // 分支提交记录展开：Set<`${section}:${分支名}`>（section=local|remote）
           const [gitLogOpen, setGitLogOpen] = useState(() => new Set())
           // 已拉取的提交记录：{ [同上key]: { loading, commits, error } }
@@ -2033,13 +2069,17 @@ window.__ModuleLoader__.load({
                         style: { ...styles.btn, ...styles.btnGhost, padding: '1px 6px', fontSize: 10, marginLeft: 'auto' },
                         title: t('git.legend'), tabIndex: -1,
                       }, 'ⓘ')),
-                    // 变更树（单一容器，默认展开）：根级分组 = 待提交(绿点) / 变更(琥珀点)，
-                    // 组内目录链压缩；不设 maxHeight/内滚：树随内容自然增高，由面板整页滚动（单一主滚动容器）
+                    // 变更树（单一容器，默认展开）：根级分组 = 待提交(绿点) / 变更(琥珀点)，组内目录链压缩。
+                    // 高度：默认上限 320px 内滚（20+ 文件时不再把整页拉长），底边可拖拽调整、双击恢复默认
                     showFiles
                       ? h('div', {
                           key: 'files',
                           className: 'devctl-expand-in',
                           style: { ...styles.zone, width: '100%', marginTop: 4 },
+                        },
+                        h('div', {
+                          className: 'devctl-tree-scroll',
+                          style: { maxHeight: gitTreeH || GIT_TREE_DEFAULT_H, overflowY: 'auto', overscrollBehavior: 'contain' },
                         },
                           stagedFiles.length
                             ? [
@@ -2058,7 +2098,15 @@ window.__ModuleLoader__.load({
                             : null,
                           st.filesTruncated
                             ? h('div', { style: { ...styles.meta, fontSize: 10, padding: '4px 8px' } }, t('git.filesTruncated'))
-                            : null)
+                            : null),
+                          // 底边拖拽条：ns-resize 光标 + 中间短横提示；双击恢复默认高度
+                          h('div', {
+                            className: 'devctl-tree-resize',
+                            style: { height: 10, cursor: 'ns-resize', display: 'flex', alignItems: 'center', justifyContent: 'center', borderTop: '1px solid var(--dsw-alias-border-l1)', background: 'var(--dsw-alias-bg-layer-2)', touchAction: 'none', userSelect: 'none' },
+                            title: t('git.treeResizeTip'),
+                            onPointerDown: startTreeResize,
+                            onDoubleClick: () => { setGitTreeH(null); try { localStorage.removeItem(GIT_TREE_H_KEY) } catch { /* ignore */ } },
+                          }, h('span', { style: { width: 28, height: 2, borderRadius: 2, background: 'var(--dsw-alias-label-secondary)', opacity: 0.6 } })))
                       : null)
                 // 空态：工作区干净（无任何变更/未跟踪文件）时给一张居中卡片，
                 // 比一片空白更明确地告诉用户"这里没有待办"
