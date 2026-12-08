@@ -2075,11 +2075,13 @@ window.__ModuleLoader__.load({
                       ? h('div', {
                           key: 'files',
                           className: 'devctl-expand-in',
-                          style: { ...styles.zone, width: '100%', marginTop: 4 },
+                          // 与控制台日志区同一套滚动结构：外层 flex 列 + 限高，内层 flex:1 + minHeight:0 内滚，
+                          // 拖拽条固定在底部不随内容滚动
+                          style: { ...styles.zone, width: '100%', marginTop: 4, display: 'flex', flexDirection: 'column', maxHeight: gitTreeH || GIT_TREE_DEFAULT_H },
                         },
                         h('div', {
                           className: 'devctl-tree-scroll',
-                          style: { maxHeight: gitTreeH || GIT_TREE_DEFAULT_H, overflowY: 'auto', overscrollBehavior: 'contain' },
+                          style: { flex: '1 1 auto', minHeight: 0, overflowY: 'auto', overscrollBehavior: 'contain', scrollbarGutter: 'stable' },
                         },
                           stagedFiles.length
                             ? [
@@ -2102,7 +2104,7 @@ window.__ModuleLoader__.load({
                           // 底边拖拽条：ns-resize 光标 + 中间短横提示；双击恢复默认高度
                           h('div', {
                             className: 'devctl-tree-resize',
-                            style: { height: 10, cursor: 'ns-resize', display: 'flex', alignItems: 'center', justifyContent: 'center', borderTop: '1px solid var(--dsw-alias-border-l1)', background: 'var(--dsw-alias-bg-layer-2)', touchAction: 'none', userSelect: 'none' },
+                            style: { flex: '0 0 auto', height: 10, cursor: 'ns-resize', display: 'flex', alignItems: 'center', justifyContent: 'center', borderTop: '1px solid var(--dsw-alias-border-l1)', background: 'var(--dsw-alias-bg-layer-2)', touchAction: 'none', userSelect: 'none' },
                             title: t('git.treeResizeTip'),
                             onPointerDown: startTreeResize,
                             onDoubleClick: () => { setGitTreeH(null); try { localStorage.removeItem(GIT_TREE_H_KEY) } catch { /* ignore */ } },
