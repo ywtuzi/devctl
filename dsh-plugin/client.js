@@ -406,6 +406,7 @@ window.__ModuleLoader__.load({
     'git.commitNoFiles': '该提交没有文本文件变更（如合并提交）',
     'git.commitKeys': 'Ctrl+Enter 提交 · Esc 取消',
     'git.treeResizeTip': '拖动调整变更列表高度，双击恢复默认',
+    'fabTip': '点击打开项目运行器；可拖动到任意位置',
     'git.pullNone': '已与远端同步，没有新提交可拉取',
           'git.detached': 'detached HEAD',
           'git.nonGit': '该目录不是 git 仓库',
@@ -557,6 +558,7 @@ window.__ModuleLoader__.load({
     'git.commitNoFiles': 'No textual file changes in this commit (e.g. a merge)',
     'git.commitKeys': 'Ctrl+Enter to commit · Esc to cancel',
     'git.treeResizeTip': 'Drag to resize the change list, double-click to reset',
+    'fabTip': 'Click to open the project runner; draggable',
     'git.pullNone': 'Up to date with remote, nothing to pull',
           'git.detached': 'detached HEAD',
           'git.nonGit': 'not a git repository',
@@ -816,6 +818,20 @@ window.__ModuleLoader__.load({
 
         function DevctlFab() {
           const [count, setCount] = useState(0)
+          // 位置：null = 默认（右上角、标题栏 ··· 左侧）；拖过后按 left/top 记忆到 localStorage
+          const FAB_POS_KEY = 'devctl.panel.fabPos'
+          const FAB_DEFAULT = { top: 14, right: 104 }
+          const [pos, setPos] = useState(() => {
+            try {
+              const p = JSON.parse(localStorage.getItem(FAB_POS_KEY) || 'null')
+              return p && Number.isFinite(p.x) && Number.isFinite(p.y) ? p : null
+            } catch {
+              return null
+            }
+          })
+          const [dragging, setDragging] = useState(false)
+          const drag = useRef(null)
+          const justDragged = useRef(false)
           useEffect(() => {
             // 仅计数用：10s 一次轻轮询，面板 tab 自己的 3s 轮询不受影响
             let alive = true
@@ -829,11 +845,50 @@ window.__ModuleLoader__.load({
             const timer = setInterval(load, 10000)
             return () => { alive = false; clearInterval(timer) }
           }, [])
+          // 拖动：整个按钮即手柄；位移 < 4px 视为点击（打开面板），≥ 4px 视为拖动并记忆位置
+          const onPointerDown = (ev) => {
+            if (ev.button !== 0) return
+            const rect = ev.currentTarget.getBoundingClientRect()
+            drag.current = { sx: ev.clientX, sy: ev.clientY, ox: rect.left, oy: rect.top, w: rect.width, h: rect.height, moved: false }
+            try { ev.currentTarget.setPointerCapture(ev.pointerId) } catch { /* 无 capture 时出界会停，可接受 */ }
+          }
+          const onPointerMove = (ev) => {
+            const d = drag.current
+            if (!d) return
+            const dx = ev.clientX - d.sx
+            const dy = ev.clientY - d.sy
+            if (!d.moved && Math.hypot(dx, dy) < 4) return
+            if (!d.moved) { d.moved = true; setDragging(true) }
+            const x = Math.min(Math.max(d.ox + dx, 4), window.innerWidth - d.w - 4)
+            const y = Math.min(Math.max(d.oy + dy, 4), window.innerHeight - d.h - 4)
+            setPos({ x, y })
+          }
+          const onPointerUp = () => {
+            const d = drag.current
+            drag.current = null
+            if (d && d.moved) {
+              justDragged.current = true
+              setDragging(false)
+              try { localStorage.setItem(FAB_POS_KEY, JSON.stringify(pos)) } catch { /* 隐私模式 */ }
+            }
+          }
           return h('div', { style: styles.layer },
             h('button', {
-              style: styles.fab,
-              onClick: () => ctx.sidebarRight.openTab('devctl'),
-              title: t('subtitle'),
+              style: {
+                ...styles.fab,
+                ...(pos ? { left: pos.x, top: pos.y, right: 'auto', bottom: 'auto' } : { ...FAB_DEFAULT, bottom: 'auto' }),
+                cursor: dragging ? 'grabbing' : 'grab', userSelect: 'none', touchAction: 'none',
+                opacity: dragging ? 0.85 : 1,
+              },
+              title: t('fabTip'),
+              onPointerDown,
+              onPointerMove,
+              onPointerUp,
+              onPointerCancel: onPointerUp,
+              onClick: () => {
+                if (justDragged.current) { justDragged.current = false; return }
+                ctx.sidebarRight.openTab('devctl')
+              },
             }, '▦ ', t('title'), count ? ` · ${count}` : ''))
         }
 

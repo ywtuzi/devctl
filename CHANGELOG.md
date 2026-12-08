@@ -33,6 +33,10 @@
 - 键盘：提交框 `Ctrl/Cmd+Enter` 提交、`Esc` 取消（裸 Enter 保留换行）；git 面板内 `Esc` 逐层退出。
 - 变更树默认最高 320px、内部滚动（20+ 文件不再把整页拉长）；底边可拖拽调整（120–1600px，记忆到
   localStorage），双击恢复默认。
+- 悬浮入口按钮可拖动（位移 < 4px 视为点击），位置记忆到 localStorage；默认位置改到右上角标题栏
+  `···` 左侧，不再遮挡右下角。
+- `/git-detail` 返回分段计时 `timings`（scan / status / branches / numstat / untracked）与 `fromCache`；
+  骨架屏延迟 160ms 显示，快速加载不再闪灰块。
 
 ### Fixed
 
@@ -41,6 +45,10 @@
   手动处理命令（`taskkill /PID n /T /F` / `kill -9 n`）；`stopWarning` → 附带警告文案。三处停止按钮共用
   一个 `stopRec`。起因：旧版守护拉起的 run 没有 `pidIdentity`，点停止后进程树全部存活、端口一直被占。
 - 合并提交里点文件看不到 diff（核心 `gitShowFile` 口径修复，见 0.6.0）。
+- 悬浮入口按钮从未渲染：`styles` 原声明在 `Panel` 内部，`DevctlFab` 引用必然 `ReferenceError`，在
+  `shell.overlay` 槽位里静默崩溃；已提到工厂作用域。
+- 变更树滚轮落在行上滚不动、只有滚动条区能滚：组体复用了 `zoneBody` 的 `overflow: auto` +
+  `overscroll-behavior: contain`，Chrome 在自身滚不动的滚动容器上也截断滚动链；组体改为 `overflow: visible`。
 
 ### Changed
 
