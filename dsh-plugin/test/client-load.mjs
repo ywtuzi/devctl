@@ -83,6 +83,27 @@ const findBy = (node, pred) => {
 }
 const buttonByText = (node, text) => findBy(node, (n) => n.type === 'button' && textOf(n).trim() === text)
 const click = (node) => node.props.onClick({ stopPropagation() {}, preventDefault() {} })
+// 从根到目标节点的祖先链（DOM 事件冒泡的真实路径）；stub 里 click() 不冒泡，
+// 交互若依赖「子节点点击不触发父节点」，必须用 bubble() 才能测出回归
+const pathTo = (node, pred, acc = []) => {
+  if (node == null || typeof node !== 'object') return null
+  if (Array.isArray(node)) { for (const n of node) { const r = pathTo(n, pred, acc); if (r) return r } return null }
+  const chain = acc.concat(node)
+  if (pred(node)) return chain
+  return pathTo(node.children, pred, chain)
+}
+// 按冒泡顺序（目标 → 祖先）调用 onClick，遇到 stopPropagation 立即停止；
+// 返回的事件对象上 stopped=true 即「事件没有冒到祖先」
+const bubble = (chain) => {
+  const ev = { stopped: false, stopPropagation() { ev.stopped = true }, preventDefault() {}, target: { closest: () => null } }
+  for (let i = chain.length - 1; i >= 0; i--) {
+    const fn = chain[i].props && chain[i].props.onClick
+    if (!fn) continue
+    fn(ev)
+    if (ev.stopped) break
+  }
+  return ev
+}
 
 // ---- 宿主 stub：各路由的响应可在用例间切换 ----
 const routes = {
@@ -232,6 +253,69 @@ const hiddenList = findBy(v, (n) => n.type === 'div' && n.props && n.props.style
   && findBy({ type: 'div', props: {}, children: n.children }, (m) => m.type === 'input' && m.props.placeholder === '搜索项目…'))
 assert.ok(hiddenList, 'git 视图下 ProjectList 应保持挂载（display:none）')
 assert.ok(!findBy(v, (n) => n.props && n.props.className === 'devctl-skel'), '详情回来后骨架消失')
+// 7.5) 提交记录展开：点分支行 → 提交列表 → 点提交行不得顺带收起分支
+// 回归：记录区曾直接嵌在分支行里且没有止住冒泡，点提交的那一拍同时冒到分支行的
+// 「展开/收起提交记录」，分支被收起；再点一次分支才看到提交已展开。
+routes['/git-log'] = { commits: [
+  { sha: 'abc1234', subject: 'first commit', author: 'lizheng', when: '1h ago' },
+  { sha: 'def5678', subject: 'second commit', author: 'lizheng', when: '2h ago' },
+] }
+routes['/git-commit'] = { files: [{ path: 'commit-only.js', add: 5, del: 1 }] }
+const branchRow = findBy(v, (n) => n.type === 'div' && n.props && n.props.className === 'devctl-branch-row')
+assert.ok(branchRow, '分支行要渲染')
+bubble([branchRow])                       // 点分支行 = 展开它的提交记录
+v = renderPanel()
+cleanup = await flushEffects()
+cleanup()
+v = renderPanel()
+assert.ok(textOf(v).includes('first commit'), '分支行展开后列出提交记录')
+const commitRow = findBy(v, (n) => n.type === 'div' && n.props && n.props.className === 'devctl-git-item'
+  && String(n.props.title || '').includes('first commit'))
+assert.ok(commitRow, '提交行渲染且可点')
+const commitChain = pathTo(v, (n) => n === commitRow)
+assert.ok(commitChain && commitChain.length > 2, '提交行的祖先链里应含记录区与分支行')
+const commitEv = bubble(commitChain)
+assert.equal(commitEv.stopped, true, '点提交必须在记录区止住冒泡（否则同时触发了分支行的收起）')
+cleanup = await flushEffects()
+cleanup()
+v = renderPanel()
+assert.ok(textOf(v).includes('first commit'), '点提交后分支仍应展开，不被收起')
+assert.ok(textOf(v).includes('commit-only.js'), '提交行展开出该提交改了哪些文件')
+// 7.6) 抽屉定位：从很靠下的提交文件点开 diff，抽屉必须锚在**面板底边**（从底部上滑），
+// 不能因为它挂在滚动内容里而随内容滚走——否则 bottom:0 落在滚上去的位置，看起来像"从中间/顶部弹出"
+routes['/git-diff'] = { unified: '@@ -1 +1 @@\n-old line\n+new line' }
+const commitFileRow = findBy(v, (n) => n.type === 'div' && n.props && n.props.className === 'devctl-git-item'
+  && String(n.props.title || '').includes('commit-only.js'))
+assert.ok(commitFileRow, '提交内文件行可点')
+click(commitFileRow)
+v = renderPanel()
+cleanup = await flushEffects()
+cleanup()
+v = renderPanel()
+const drawer = findBy(v, (n) => n.props && n.props.className === 'devctl-drawer')
+assert.ok(drawer, '点提交内文件要弹出 diff 抽屉')
+assert.equal(drawer.props.style.position, 'absolute')
+assert.equal(drawer.props.style.bottom, 0, '抽屉锚定底边')
+assert.ok(textOf(drawer).includes('new line'), '抽屉里渲染 diff 行')
+const drawerChain = pathTo(v, (n) => n === drawer)
+assert.ok(drawerChain && drawerChain.length > 1, '抽屉要有祖先链')
+// 只看**祖先**：抽屉自己 overflowY:auto（自身内容过长时内部滚动）是正常的
+assert.ok(!drawerChain.slice(0, -1).some((n) => n.props && n.props.style && n.props.style.overflowY === 'auto'),
+  '抽屉不能嵌在 overflowY:auto 的滚动容器里：bottom:0 会随内容滚走，表现成"不是从底部弹出"')
+// 最近的定位祖先 = 抽屉的定位基准（抽屉自己也是 position:absolute，要从祖先里找；
+// drawerWith 的 Fragment 不算 DOM 层，会被 find 跳过）
+const drawerBase = drawerChain.slice(0, -1).reverse().find((n) => n.props && n.props.style && n.props.style.position)
+assert.ok(drawerBase, '抽屉要有定位祖先')
+assert.equal(drawerBase.props.style.overflow, 'hidden', '抽屉的定位基准应是不会滚动的面板根')
+assert.equal(drawerBase.props.style.inset, 0, '基准就是 git 面板根（inset:0）')
+click(findBy(v, (n) => n.props && n.props.className === 'devctl-mask'))
+v = renderPanel()
+assert.ok(!findBy(v, (n) => n.props && n.props.className === 'devctl-drawer'), '点遮罩关闭抽屉')
+// 记录区收起后再点分支行仍能正常收起（止冒泡不能把分支行的交互也挡掉）
+bubble([findBy(v, (n) => n.type === 'div' && n.props && n.props.className === 'devctl-branch-row')])
+v = renderPanel()
+assert.ok(!textOf(v).includes('first commit'), '再点分支行应收起记录区')
+
 // Esc 逐层退出：无抽屉时退回列表
 clickless = findBy(v, (n) => n.type === 'div' && typeof n.props.onKeyDown === 'function')
 assert.ok(clickless, 'git 面板根节点要有 Esc 处理')

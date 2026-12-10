@@ -255,7 +255,10 @@
 
           // Esc 逐层退出：diff 抽屉 → 提交草稿 → 整个 git 面板（焦点在面板内任意子元素时冒泡到这里）
           return h('div', {
-            style: { ...styles.overlay, padding: '10px 12px' },
+            // 抽屉层（提交起草 / 写操作确认 / 单文件 diff）的定位基准 = 整块面板，不能是滚动内容：
+            // 根节点原本自己就是 overflowY:auto 的滚动容器，absolute bottom:0 的抽屉跟着内容一起滚，
+            // 点提交记录里的文件时抽屉会落在滚动内容的那个位置（屏幕中间甚至顶部），而不是从面板底边上滑。
+            style: { position: 'absolute', inset: 0, overflow: 'hidden' },
             onKeyDown: (ev) => {
               if (ev.key !== 'Escape') return
               ev.preventDefault()
@@ -265,95 +268,98 @@
               else onBack()
             },
           },
-            // 面包屑 + 刷新：定位 = 项目列表 / <id> · Git（负边距让导航条通栏）
-            h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', margin: '-10px -12px 8px' } },
-              crumbs([{ label: t('nav.projects'), onClick: onBack }, { label: `${id} · ${t('git')}` }]),
-              h('button', { style: { ...styles.btn, marginRight: 12 }, disabled: isBusy, onClick: reload, title: t('git.refresh') }, '⟳')),
+            // 内容层：唯一的滚动容器（面包屑 / 状态卡 / 变更树 / 分支表都随它滚）
+            h('div', { style: { ...styles.overlay, padding: '10px 12px' } },
+              // 面包屑 + 刷新：定位 = 项目列表 / <id> · Git（负边距让导航条通栏）
+              h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', margin: '-10px -12px 8px' } },
+                crumbs([{ label: t('nav.projects'), onClick: onBack }, { label: `${id} · ${t('git')}` }]),
+                h('button', { style: { ...styles.btn, marginRight: 12 }, disabled: isBusy, onClick: reload, title: t('git.refresh') }, '⟳')),
 
-            // 状态卡（hero）：左 = 当前分支 + 徽标；右 = 同步操作（拉取/更新/提交/推送）。
-            // 操作放顶部与分支状态同屏第一眼可见（GitLens 式布局）
-            h('div', { style: styles.gitHero },
-              h('div', { style: { display: 'flex', alignItems: 'flex-start', gap: 8 } },
-                h('div', { style: { flex: 1, minWidth: 0 } },
-                  h('div', { style: { display: 'flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' } },
-                    h('span', { style: { ...styles.dot, ...(dirty ? { background: 'var(--dsw-alias-state-warn-primary)' } : {}) } }),
-                    h('b', { style: { fontSize: 13 } }, `⎇ ${curBranch}`),
-                    ahead != null && ahead > 0 ? gitBadge(`↑${ahead}`, 'var(--dsw-alias-state-success-primary)', t('git.aheadTip')) : null,
-                    behind != null && behind > 0 ? gitBadge(`↓${behind}`, 'var(--dsw-alias-state-warn-primary)', t('git.behindTip')) : null,
-                    changedN != null && changedN > 0
-                      ? gitBadge(`±${changedN}`, 'var(--dsw-alias-state-warn-primary)', `${changedN} ${t('git.files')}`)
-                      : changedN === 0 ? gitBadge('✓', 'var(--dsw-alias-state-success-primary)', t('git.clean')) : null),
-                  // 第二行：两个坐标系各自带标签——"跟踪谁"（同步轴）与"工作区怎么样"（变更轴），
-                  // 不再只露一个未跟踪数让人猜
-                  h('div', { style: styles.meta },
-                    [st && st.ok ? `${t('git.tracking')} ${st.upstream || t('git.noUpstream')}` : null,
-                     changedN != null
-                       ? changedN > 0 && st && st.ok
-                         ? `${changedN} ${t('git.files')}（${st.fileCounts.modified} ${t('git.f.modified')} · ${st.fileCounts.untracked} ${t('git.f.untracked')}${st.fileCounts.added ? ` · ${st.fileCounts.added} ${t('git.f.added')}` : ''}${st.fileCounts.deleted ? ` · ${st.fileCounts.deleted} ${t('git.f.deleted')}` : ''}）`
-                         : t('git.clean')
-                       : null,
-                     gitPanel.fetching ? t('git.syncing') : null].filter(Boolean).join(' · '))),
-                // 同步操作：pull 高亮（behind>0）、待提交区有内容 commit 高亮、ahead>0 push 高亮；
-                // fetch 移到「远端分支」区头右侧（语义更贴近）
-                h('div', { style: { display: 'flex', gap: 4, flexWrap: 'wrap', justifyContent: 'flex-end' } },
-                  // pull 只在确实落后时可用：与远端同步时它是空操作，禁用并说明原因，
-                  // 让「接下来该点哪个按钮」一眼可判（落后→更新，领先→推送，有暂存→提交）
-                  h('button', {
-                    style: { ...(behind > 0 ? { ...styles.btn, ...styles.btnRun } : styles.btn), fontSize: 10, padding: '2px 8px' },
-                    disabled: disabled || behind === 0,
-                    title: behind === 0 ? t('git.pullNone') : t('git.confirm.pull'),
-                    onClick: () => requestGitAction('pull'),
-                  }, `⇣ ${t('git.pull')}${behind > 0 ? ` (${behind})` : ''}`),
-                  h('button', {
-                    style: { ...(stagedN > 0 ? { ...styles.btn, ...styles.btnRun } : styles.btn), fontSize: 10, padding: '2px 8px' },
-                    disabled: disabled || !stagedN,
-                    title: stagedN > 0 ? `${t('git.commitTitle')}（${stagedN} ${t('git.staged')}）` : t('git.commitNudge'),
-                    onClick: () => setGitCommitDraft({ id, msg: '' }),
-                  }, `✎ ${t('git.commit')}${stagedN > 0 ? ` (${stagedN})` : ''}`),
-                  h('button', {
-                    style: { ...(ahead > 0 ? { ...styles.btn, ...styles.btnRun } : styles.btn), fontSize: 10, padding: '2px 8px' },
-                    disabled: disabled || !ahead,
-                    title: ahead > 0 ? t('git.pushTip') : t('git.aheadTip'),
-                    onClick: () => requestGitAction('push'),
-                  }, `↑ ${t('git.push')}${ahead > 0 ? ` (${ahead})` : ''}`)))),
+              // 状态卡（hero）：左 = 当前分支 + 徽标；右 = 同步操作（拉取/更新/提交/推送）。
+              // 操作放顶部与分支状态同屏第一眼可见（GitLens 式布局）
+              h('div', { style: styles.gitHero },
+                h('div', { style: { display: 'flex', alignItems: 'flex-start', gap: 8 } },
+                  h('div', { style: { flex: 1, minWidth: 0 } },
+                    h('div', { style: { display: 'flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' } },
+                      h('span', { style: { ...styles.dot, ...(dirty ? { background: 'var(--dsw-alias-state-warn-primary)' } : {}) } }),
+                      h('b', { style: { fontSize: 13 } }, `⎇ ${curBranch}`),
+                      ahead != null && ahead > 0 ? gitBadge(`↑${ahead}`, 'var(--dsw-alias-state-success-primary)', t('git.aheadTip')) : null,
+                      behind != null && behind > 0 ? gitBadge(`↓${behind}`, 'var(--dsw-alias-state-warn-primary)', t('git.behindTip')) : null,
+                      changedN != null && changedN > 0
+                        ? gitBadge(`±${changedN}`, 'var(--dsw-alias-state-warn-primary)', `${changedN} ${t('git.files')}`)
+                        : changedN === 0 ? gitBadge('✓', 'var(--dsw-alias-state-success-primary)', t('git.clean')) : null),
+                    // 第二行：两个坐标系各自带标签——"跟踪谁"（同步轴）与"工作区怎么样"（变更轴），
+                    // 不再只露一个未跟踪数让人猜
+                    h('div', { style: styles.meta },
+                      [st && st.ok ? `${t('git.tracking')} ${st.upstream || t('git.noUpstream')}` : null,
+                       changedN != null
+                         ? changedN > 0 && st && st.ok
+                           ? `${changedN} ${t('git.files')}（${st.fileCounts.modified} ${t('git.f.modified')} · ${st.fileCounts.untracked} ${t('git.f.untracked')}${st.fileCounts.added ? ` · ${st.fileCounts.added} ${t('git.f.added')}` : ''}${st.fileCounts.deleted ? ` · ${st.fileCounts.deleted} ${t('git.f.deleted')}` : ''}）`
+                           : t('git.clean')
+                         : null,
+                       gitPanel.fetching ? t('git.syncing') : null].filter(Boolean).join(' · '))),
+                  // 同步操作：pull 高亮（behind>0）、待提交区有内容 commit 高亮、ahead>0 push 高亮；
+                  // fetch 移到「远端分支」区头右侧（语义更贴近）
+                  h('div', { style: { display: 'flex', gap: 4, flexWrap: 'wrap', justifyContent: 'flex-end' } },
+                    // pull 只在确实落后时可用：与远端同步时它是空操作，禁用并说明原因，
+                    // 让「接下来该点哪个按钮」一眼可判（落后→更新，领先→推送，有暂存→提交）
+                    h('button', {
+                      style: { ...(behind > 0 ? { ...styles.btn, ...styles.btnRun } : styles.btn), fontSize: 10, padding: '2px 8px' },
+                      disabled: disabled || behind === 0,
+                      title: behind === 0 ? t('git.pullNone') : t('git.confirm.pull'),
+                      onClick: () => requestGitAction('pull'),
+                    }, `⇣ ${t('git.pull')}${behind > 0 ? ` (${behind})` : ''}`),
+                    h('button', {
+                      style: { ...(stagedN > 0 ? { ...styles.btn, ...styles.btnRun } : styles.btn), fontSize: 10, padding: '2px 8px' },
+                      disabled: disabled || !stagedN,
+                      title: stagedN > 0 ? `${t('git.commitTitle')}（${stagedN} ${t('git.staged')}）` : t('git.commitNudge'),
+                      onClick: () => setGitCommitDraft({ id, msg: '' }),
+                    }, `✎ ${t('git.commit')}${stagedN > 0 ? ` (${stagedN})` : ''}`),
+                    h('button', {
+                      style: { ...(ahead > 0 ? { ...styles.btn, ...styles.btnRun } : styles.btn), fontSize: 10, padding: '2px 8px' },
+                      disabled: disabled || !ahead,
+                      title: ahead > 0 ? t('git.pushTip') : t('git.aheadTip'),
+                      onClick: () => requestGitAction('push'),
+                    }, `↑ ${t('git.push')}${ahead > 0 ? ` (${ahead})` : ''}`)))),
 
-            // 冲突横幅：merge 撞冲突时 git 停在未合并状态，这里给出「放弃合并」出口
-            st && st.ok && st.conflicts > 0
-              ? h('div', {
-                  style: {
-                    display: 'flex', alignItems: 'center', gap: 8, margin: '6px 0', padding: '6px 10px',
-                    borderRadius: 6, fontSize: 12,
-                    background: 'var(--dsw-alias-state-error-primary)', color: '#fff',
+              // 冲突横幅：merge 撞冲突时 git 停在未合并状态，这里给出「放弃合并」出口
+              st && st.ok && st.conflicts > 0
+                ? h('div', {
+                    style: {
+                      display: 'flex', alignItems: 'center', gap: 8, margin: '6px 0', padding: '6px 10px',
+                      borderRadius: 6, fontSize: 12,
+                      background: 'var(--dsw-alias-state-error-primary)', color: '#fff',
+                    },
                   },
-                },
-                h('span', { style: { flex: 1, minWidth: 0 } }, `⚠ ${st.conflicts} ${t('git.conflictBanner')}`),
-                h('button', {
-                  style: { ...styles.btn, borderColor: 'rgba(255,255,255,.7)', color: '#fff', background: 'transparent', fontSize: 11, padding: '1px 8px' },
-                  disabled,
-                  onClick: () => requestGitAction('merge-abort'),
-                }, t('git.abort')))
-              : null,
+                  h('span', { style: { flex: 1, minWidth: 0 } }, `⚠ ${st.conflicts} ${t('git.conflictBanner')}`),
+                  h('button', {
+                    style: { ...styles.btn, borderColor: 'rgba(255,255,255,.7)', color: '#fff', background: 'transparent', fontSize: 11, padding: '1px 8px' },
+                    disabled,
+                    onClick: () => requestGitAction('merge-abort'),
+                  }, t('git.abort')))
+                : null,
 
-            h(GitChangeTree, { key: `tree-${seq}`, data: d, cmdBusy, disabled, onStage: stageAction, onOpenDiff: openGitDiff }),
+              h(GitChangeTree, { key: `tree-${seq}`, data: d, cmdBusy, disabled, onStage: stageAction, onOpenDiff: openGitDiff }),
 
-            // 加载骨架：hero 一条 + 分支行若干（纯 CSS 呼吸动画，~1s spawn 期间不再是静止空白）
-            gitPanel.loading
-              ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 8, padding: '6px 0' } },
-                  h('div', { className: 'devctl-skel', style: { height: 42 } }),
-                  [0, 1, 2, 3].map((i) =>
-                    h('div', { key: i, style: { display: 'flex', flexDirection: 'column', gap: 4 } },
-                      h('div', { className: 'devctl-skel', style: { height: 16, width: `${58 - i * 7}%` } }),
-                      h('div', { className: 'devctl-skel', style: { height: 10, width: `${40 + i * 5}%`, opacity: 0.6 } }))))
-              : null,
-            gitPanel.error ? h('div', { style: { color: 'var(--dsw-alias-state-error-primary)', padding: '8px 0' } }, gitPanel.error) : null,
-            // fetch 后的一次性提示（本次清理了哪些远端已删分支）
-            gitPanel.info ? h('div', { style: { ...styles.meta, color: 'var(--dsw-alias-state-warn-primary)', padding: '6px 0' } }, gitPanel.info) : null,
-            st && !st.ok ? h('div', { style: { ...styles.meta, padding: '8px 0' } }, t('git.nonGit')) : null,
+              // 加载骨架：hero 一条 + 分支行若干（纯 CSS 呼吸动画，~1s spawn 期间不再是静止空白）
+              gitPanel.loading
+                ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 8, padding: '6px 0' } },
+                    h('div', { className: 'devctl-skel', style: { height: 42 } }),
+                    [0, 1, 2, 3].map((i) =>
+                      h('div', { key: i, style: { display: 'flex', flexDirection: 'column', gap: 4 } },
+                        h('div', { className: 'devctl-skel', style: { height: 16, width: `${58 - i * 7}%` } }),
+                        h('div', { className: 'devctl-skel', style: { height: 10, width: `${40 + i * 5}%`, opacity: 0.6 } }))))
+                : null,
+              gitPanel.error ? h('div', { style: { color: 'var(--dsw-alias-state-error-primary)', padding: '8px 0' } }, gitPanel.error) : null,
+              // fetch 后的一次性提示（本次清理了哪些远端已删分支）
+              gitPanel.info ? h('div', { style: { ...styles.meta, color: 'var(--dsw-alias-state-warn-primary)', padding: '6px 0' } }, gitPanel.info) : null,
+              st && !st.ok ? h('div', { style: { ...styles.meta, padding: '8px 0' } }, t('git.nonGit')) : null,
 
-            h(BranchList, {
-              key: `branches-${seq}`, id, branches: br, cmdBusy, disabled, call, fetching: gitPanel.fetching,
-              onAction: requestGitAction, onOpenDiff: openGitDiff,
-            }),
+              h(BranchList, {
+                key: `branches-${seq}`, id, branches: br, cmdBusy, disabled, call, fetching: gitPanel.fetching,
+                onAction: requestGitAction, onOpenDiff: openGitDiff,
+              }),
+            ),
 
             gitCommitDraft ? h(CommitDraftDrawer, { draft: gitCommitDraft, data: d, onClose: () => setGitCommitDraft(null), onSubmit: (msg) => { setGitCommitDraft(null); requestGitAction('commit', undefined, undefined, msg) } }) : null,
             gitDiff ? h(GitDiffDrawer, { diff: gitDiff, absPath: d && d.absPath, notify, onClose: () => setGitDiff(null), onCloseAll: () => { setGitDiff(null); onBack() } }) : null,
