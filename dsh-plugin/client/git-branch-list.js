@@ -39,9 +39,15 @@
               .then((r) => setGitCommitOpen((m) => ({ ...m, [ck]: { loading: false, files: (r && r.files) || [] } })))
               .catch((err) => setGitCommitOpen((m) => ({ ...m, [ck]: { loading: false, error: err.message } })))
           }
+          // 展开的提交记录区是**独立交互区**（点提交 = 展开文件清单、点文件 = 看该提交内的差异），
+          // 它嵌在分支行内部，而分支行整行点击是「展开/收起这个分支的提交记录」：
+          // 不在这一层止住冒泡，点提交会同时冒到分支行 → 分支被收起，
+          // 表现就是「点提交没展开，还得再点一次分支才看到它展开」。
+          // 收在记录区根节点而不是只给提交行加 stopPropagation：加载骨架 / 作者行 / 空态文案同样不该收起分支。
           const history = (section, branch) =>
             gitLogOpen.has(`${section}:${branch}`)
-              ? h(HistoryBlock, { id, branch, rec: gitLogs[`${section}:${branch}`], commitOpen: gitCommitOpen, onToggleCommit: toggleCommit, onOpenDiff })
+              ? h('div', { className: 'devctl-branch-log', onClick: (ev) => ev.stopPropagation() },
+                  h(HistoryBlock, { id, branch, rec: gitLogs[`${section}:${branch}`], commitOpen: gitCommitOpen, onToggleCommit: toggleCommit, onOpenDiff }))
               : null
 
           // 分支行第二行：短 sha + 提交主题 + 相对时间（时间属于最新提交，右对齐放行尾）
@@ -57,8 +63,9 @@
                     b.subject || ''),
                   b.when ? h('span', { style: { flexShrink: 0 } }, b.when) : null)
               : null
-          // 行点击 = 展开/收起提交记录（按钮点击不冒泡触发）
-          const rowClick = (section, name) => (e) => { if (e.target.closest('button')) return; toggleBranchLog(section, name) }
+          // 行点击 = 展开/收起提交记录（按钮与已展开的记录区不触发：前者是独立操作，
+          // 后者在 history() 那一层已 stopPropagation，这里只兜住按钮）
+          const rowClick = (section, name) => (e) => { if (e.target.closest && e.target.closest('button')) return; toggleBranchLog(section, name) }
 
           if (!branches || !branches.ok) return null
           const localAll = branches.local || []
