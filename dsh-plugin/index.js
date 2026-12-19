@@ -288,6 +288,10 @@ export function apply(ctx, config) {
   // 同 key 在途请求合并：并发的打开 / 展开只跑一次 git；动作后的旧结果不能回填缓存
   const gitDetailInFlight = new Map()
   const gitLogInFlight = new Map()
+  const gitRemoteUrlCache = new Map()
+  const gitRemoteUrlInFlight = new Map()
+  const GIT_REMOTE_URL_TTL_MS = 5 * 60 * 1000
+  const GIT_REMOTE_URL_CACHE_MAX = 100
   let gitCacheGen = 0
   let gitLocalGen = 0
 
@@ -351,6 +355,16 @@ export function apply(ctx, config) {
     // 同一仓库可能对应多个子目录项目；fetch 改变了共享的远端引用，所有详情都标 refs 过期
     for (const hit of gitDetailCache.values()) hit.refsStale = true
     gitDetailInFlight.clear()
+  }
+  const gitRemoteUrlGet = (key) => {
+    const hit = gitRemoteUrlCache.get(key)
+    if (!hit) return null
+    if (Date.now() - hit.at > GIT_REMOTE_URL_TTL_MS) { gitRemoteUrlCache.delete(key); return null }
+    return hit.url
+  }
+  const gitRemoteUrlSet = (key, url) => {
+    gitRemoteUrlCache.set(key, { at: Date.now(), url })
+    while (gitRemoteUrlCache.size > GIT_REMOTE_URL_CACHE_MAX) gitRemoteUrlCache.delete(gitRemoteUrlCache.keys().next().value)
   }
 
   // 家园清理节流：放在 apply 作用域（原来在 handler 里，每次请求都重置，等于每 3 秒全量扫一遍）
@@ -698,6 +712,18 @@ export function apply(ctx, config) {
         return send(res, 200, { results: data })
       }
 
+      if (action === 'restart' && method === 'POST') {
+        const body = await readBody(req)
+        const target = body.runId || body.projectId
+        if (!target) return send(res, 400, { error: '缺少 runId 或 projectId' })
+        if (!api.isSafeRunId(String(target)) && !api.isSafeProjectId(String(target))) {
+          return send(res, 400, { error: '非法目标' })
+        }
+        const data = await runCli(cli, root, ['restart', String(target), '--json'], 60000)
+        invalidateScan()
+        return send(res, 200, { result: data })
+      }
+
       if ((action === 'exclude' || action === 'include') && method === 'POST') {
         const body = await readBody(req)
         if (!body.id) return send(res, 400, { error: '缺少 id' })
@@ -831,6 +857,38 @@ export function apply(ctx, config) {
         if (out.notFound) return send(res, 404, { error: `项目不存在: ${id}` })
         if (!out.ok) return send(res, 500, { error: out.error })
         return send(res, 200, out.value)
+      }
+
+      // 远端分支浏览器的地址解析：按需 + 5min 缓存，不在 git-detail 渲染热路径里 spawn git
+      if (action === 'git-remote-url' && method === 'GET') {
+        const id = url.searchParams.get('id')
+        const remote = url.searchParams.get('remote')
+        if (!api.isSafeProjectId(id)) return send(res, 400, { error: '非法 id' })
+        if (!api.isSafeRemote(remote)) return send(res, 400, { error: '非法 remote' })
+        const key = `${root}|${id}|${remote}`
+        const hit = gitRemoteUrlGet(key)
+        if (hit) return send(res, 200, { id, remote, ok: true, url: hit })
+        let task = gitRemoteUrlInFlight.get(key)
+        if (!task) {
+          task = (async () => {
+            const { projects } = await getScan(root, api)
+            const project = projects.find((p) => p.id === id)
+            if (!project) return { notFound: true }
+            const r = await api.gitRemoteUrl(project.absPath, remote)
+            if (!r.ok) return { ok: false, error: r.err || '无法读取 remote URL' }
+            gitRemoteUrlSet(key, r.out)
+            return { ok: true, url: r.out }
+          })().finally(() => { if (gitRemoteUrlInFlight.get(key) === task) gitRemoteUrlInFlight.delete(key) })
+          gitRemoteUrlInFlight.set(key, task)
+        }
+        try {
+          const out = await task
+          if (out.notFound) return send(res, 404, { error: `项目不存在: ${id}` })
+          if (!out.ok) return send(res, 200, { id, remote, ok: false, error: out.error })
+          return send(res, 200, { id, remote, ok: true, url: out.url })
+        } catch (e) {
+          return send(res, 500, { error: String((e && e.message) || e) })
+        }
       }
 
       if (action === 'git-diff' && method === 'GET') {

@@ -55,3 +55,7 @@ export {
 export {
   stopRun,
 } from './stop.js'
+export {
+  restartRun,
+  resolveRestartRecord,
+} from './restart.js'

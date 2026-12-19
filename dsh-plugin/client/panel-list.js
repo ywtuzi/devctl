@@ -1,7 +1,7 @@
         // 项目列表：搜索框、运行中/打包中实例行、分组折叠、项目行与任务 chips、已剔除区；
         // 搜索词 / 展开项 / 折叠分组是本地状态，所有动作经回调交给 Panel
         // hidden：被 git/控制台覆盖层挡住时只隐藏不卸载，保住搜索词与展开态
-        function ProjectList({ hidden, projects, excluded, gitBranches, gitKnown, loading, busy, idx, lastBuild, onAction, onStop, onToggleMember, onOpenConsole, onOpenGit }) {
+        function ProjectList({ hidden, projects, excluded, gitBranches, gitKnown, loading, busy, idx, lastBuild, onAction, onStop, onRestart, onToggleMember, onOpenConsole, onOpenGit }) {
           const [query, setQuery] = useState('')
           const [expanded, setExpanded] = useState(null)
           // 分组折叠（localStorage 记忆）：项目多时收起不关心的组
@@ -33,12 +33,18 @@
               onClick: () => onAction(p, tk, kind),
             }, taskText(tk, t))
 
-          const liveRow = (key, r, okText) =>
+          const liveRow = (key, r, okText, canRestart = false) =>
             h('div', { key, style: styles.row },
               h('div', { style: styles.name },
                 h('span', { style: key.startsWith('run') ? styles.dot : styles.dotBuild }), r.projectId,
                 h('div', { style: styles.meta }, `${r.task}${r.url ? ` · ${r.url}` : ''} · ${elapsedOf(r.startedAt)}`)),
               h('button', { style: styles.btn, onClick: () => onOpenConsole(r.runId) }, t('console')),
+              canRestart
+                ? h('button', {
+                    style: { ...styles.btn, ...styles.btnGhost }, disabled: busy === r.runId,
+                    onClick: () => onRestart(r),
+                  }, t('restart'))
+                : null,
               h('button', {
                 style: { ...styles.btn, ...styles.btnStop }, disabled: busy === r.runId,
                 onClick: () => onStop(r, okText),
@@ -46,7 +52,7 @@
           const rows = []
           if (runInstances.length) {
             rows.push(h('div', { key: 'h-run', style: styles.liveTitle }, `${t('running')} ${runInstances.length}`))
-            for (const r of runInstances) rows.push(liveRow(`run-${r.runId}`, r, tf('stopped', { id: r.projectId })))
+            for (const r of runInstances) rows.push(liveRow(`run-${r.runId}`, r, tf('stopped', { id: r.projectId }), true))
           }
           if (buildInstances.length) {
             rows.push(h('div', { key: 'h-build', style: styles.liveTitle }, `${t('building')} ${buildInstances.length}`))

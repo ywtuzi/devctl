@@ -24,6 +24,7 @@ writeFileSync(join(root, 'devctl.config.json'), JSON.stringify({ maxDepth: 2, ex
 execFileSync('git', ['init', '-b', 'main'], { cwd: root, windowsHide: true })
 execFileSync('git', ['config', 'user.name', 'devctl-test'], { cwd: root, windowsHide: true })
 execFileSync('git', ['config', 'user.email', 'devctl-test@example.invalid'], { cwd: root, windowsHide: true })
+execFileSync('git', ['remote', 'add', 'origin', 'git@github.com:acme/web.git'], { cwd: root, windowsHide: true })
 execFileSync('git', ['add', '.'], { cwd: root, windowsHide: true })
 execFileSync('git', ['commit', '-m', 'fixture'], { cwd: root, windowsHide: true })
 
@@ -156,6 +157,16 @@ try {
   assert.equal(r.data.status.ok, true)
   assert.equal(r.data.branches.ok, true)
   assert.equal(r.data.numstat.ok, true)
+  // 远端浏览器地址：点击时按需读取并缓存，返回 git 原始 remote URL；非法 remote 直接 400
+  r = await request('/git-remote-url?id=web&remote=origin', { headers: { cookie } })
+  assert.equal(r.status, 200)
+  assert.equal(r.data.ok, true)
+  assert.equal(r.data.url, 'git@github.com:acme/web.git')
+  r = await request('/git-remote-url?id=web&remote=origin', { headers: { cookie } })
+  assert.equal(r.status, 200)
+  assert.equal(r.data.url, 'git@github.com:acme/web.git')
+  r = await request('/git-remote-url?id=web&remote=--upload-pack=x', { headers: { cookie } })
+  assert.equal(r.status, 400)
 
   r = await request('/git-log?id=web&branch=main&n=5', { headers: { cookie } })
   assert.equal(r.status, 200)

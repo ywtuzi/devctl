@@ -32,6 +32,9 @@ import {
   filterRemotes,
   hasRemoteTwin,
   remoteTwin,
+  splitRemoteRef,
+  remoteWebUrl,
+  filterLogLines,
   diffLineKind,
   diffLineKinds,
   diffLineNumbers,
@@ -294,6 +297,27 @@ assert.equal(filterChangedFiles(filterList, '  ').length, 3)
 assert.equal(remoteTwin(['upstream/feat', 'origin/feat'], 'feat'), 'origin/feat', '优先 origin')
 assert.equal(remoteTwin(['up/feat'], 'feat'), 'up/feat')
 assert.equal(remoteTwin(['origin/main'], 'feat'), null)
+
+// 远端分支浏览器地址：常见托管 / 自建 / ssh/scp-like / 非法地址
+assert.deepEqual(splitRemoteRef('origin/feature/x'), { remote: 'origin', branch: 'feature/x' })
+assert.equal(splitRemoteRef('noslash'), null)
+assert.equal(remoteWebUrl('git@github.com:owner/repo.git', 'feature/x'), 'https://github.com/owner/repo/tree/feature/x')
+assert.equal(remoteWebUrl('https://github.com/owner/repo.git', 'main'), 'https://github.com/owner/repo/tree/main')
+assert.equal(remoteWebUrl('https://gitlab.com/group/sub/repo.git', 'feat a#1'), 'https://gitlab.com/group/sub/repo/-/tree/feat%20a%231')
+assert.equal(remoteWebUrl('ssh://git@gitlab.example.com:2222/group/repo.git', 'dev'), 'https://gitlab.example.com/group/repo/-/tree/dev')
+assert.equal(remoteWebUrl('https://user:secret@github.com/owner/repo.git', 'main'), 'https://github.com/owner/repo/tree/main', '不能把凭据带进浏览器地址')
+assert.equal(remoteWebUrl('https://gitee.com/owner/repo.git', 'main'), 'https://gitee.com/owner/repo/tree/main')
+assert.equal(remoteWebUrl('https://bitbucket.org/owner/repo.git', 'main'), 'https://bitbucket.org/owner/repo/src/main/')
+assert.equal(remoteWebUrl('C:\\repos\\repo', 'main'), null)
+assert.equal(remoteWebUrl('file:///tmp/repo', 'main'), null)
+assert.equal(remoteWebUrl('https://github.com/owner/repo.git', '../bad'), null)
+
+// 控制台日志过滤：关键词 + 只看错误（客户端启发式）
+const logs = ['server started', 'ERROR: boom', 'TypeError: x is undefined', 'npm ERR! code 1', 'all good']
+assert.deepEqual(filterLogLines(logs, '', true), ['ERROR: boom', 'TypeError: x is undefined', 'npm ERR! code 1'])
+assert.deepEqual(filterLogLines(logs, 'good'), ['all good'])
+assert.deepEqual(filterLogLines(logs, 'ERROR', true), ['ERROR: boom', 'TypeError: x is undefined'])
+assert.deepEqual(filterLogLines(logs, '', false), logs)
 
 // instanceIndex：/status 的 running 按任务 kind 拆成运行中 / 打包中
 const ps = [{ id: 'web', tasks: [{ name: 'dev', kind: 'run' }, { name: 'build', kind: 'build', label: '构建' }] }]

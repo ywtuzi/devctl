@@ -23,6 +23,7 @@ import {
   gitDeleteBranch,
   gitBranches,
   gitStatusDetail,
+  gitRemoteUrl,
 } from '../src/git.js'
 import { makeTmp, removeTmp } from './tmp.mjs'
 
@@ -50,6 +51,9 @@ try {
   writeFileSync(join(a, 'a.txt'), 'base\n')
   commitAll(a, 'c1')
   assert.equal((await gitPush(a)).ok, true, '首次 push 应自动 -u origin main')
+  const remoteUrl = await gitRemoteUrl(a, 'origin')
+  ok('gitRemoteUrl 返回 origin fetch URL', remoteUrl.ok && remoteUrl.out.length > 0)
+  ok('gitRemoteUrl 拒绝非法 remote', (await gitRemoteUrl(a, '--upload-pack=x')).ok === false)
   sh(['pull', '-q'], b)
   writeFileSync(join(b, 'a.txt'), 'base\nc2\n')
   commitAll(b, 'c2')

@@ -10,7 +10,7 @@
 import { existsSync, readFileSync, lstatSync, realpathSync } from 'node:fs'
 import { join, dirname, isAbsolute, sep } from 'node:path'
 import { execFile } from 'node:child_process'
-import { isSafeBranch, normalizeRepoPath } from './validate.js'
+import { isSafeBranch, isSafeRemote, normalizeRepoPath } from './validate.js'
 
 const GIT_TIMEOUT_MS = 30000
 
@@ -496,6 +496,13 @@ export async function gitCreateBranch(absPath, branch) {
 export async function gitSetUpstream(absPath, branch, upstream) {
   if (!isSafeBranch(branch) || !isSafeBranch(upstream)) return { ok: false, out: '', err: 'invalid branch' }
   return git(absPath, ['branch', `--set-upstream-to=${upstream.trim()}`, branch.trim()], 60000)
+}
+
+/** 读取某个 remote 的 fetch URL（只读；供面板按需生成浏览器地址，不进 gitDetail 热路径） */
+export async function gitRemoteUrl(absPath, remote) {
+  if (!isSafeRemote(remote)) return { ok: false, out: '', err: 'invalid remote' }
+  const r = await git(absPath, ['remote', 'get-url', remote], 15000)
+  return { ok: r.ok, out: r.out.trim(), err: r.err }
 }
 
 /**

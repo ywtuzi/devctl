@@ -106,6 +106,16 @@
             }
           }
           const stop = (rec, okText) => act(rec.runId, () => stopRec(rec, okText))
+          const restart = async (rec, openConsole = false) => {
+            let nextRunId = null
+            await act(rec.runId, async () => {
+              const r = await api.post('/restart', { runId: rec.runId })
+              const result = (r && r.result) || r || {}
+              nextRunId = result.runId || null
+              return `${tf('restarted', { id: rec.projectId })} · ${rec.task}${result.url ? ` → ${result.url}` : ''}`
+            })
+            if (openConsole && nextRunId) setView({ name: 'console', runId: nextRunId })
+          }
           const toggleMember = (id, mode) =>
             act(id, async () => {
               const r = await api.post(mode === 'exclude' ? '/exclude' : '/include', { id })
@@ -197,7 +207,7 @@
             h(ProjectList, {
               hidden: view.name !== 'list',
               projects, excluded, gitBranches, gitKnown, loading, busy, idx, lastBuild,
-              onAction: requestAction, onStop: stop, onToggleMember: toggleMember,
+              onAction: requestAction, onStop: stop, onRestart: restart, onToggleMember: toggleMember,
               onOpenConsole: openConsole, onOpenGit: openGit,
             }),
             view.name === 'git'
@@ -209,7 +219,7 @@
             view.name === 'console'
               ? h(Console, {
                   runId: view.runId, running, recent, idx, busy, isVisible, api,
-                  onStop: stop, onBack: backToList,
+                  onStop: stop, onRestart: restart, notify, onBack: backToList,
                 })
               : null,
             h(NoticeBar, { notices, onDismiss: dismissNotice }),

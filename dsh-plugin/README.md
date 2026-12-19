@@ -12,7 +12,8 @@ DeepSeek Harness（DSH）的悬浮面板插件，是 [devctl](../README.md) 的 
 - **面板可调宽**：左缘拖拽，360–960px，宽度记在 localStorage
 - **构建结果可见**：每个项目旁显示上次打包的 ✓/✗ 与耗时
 - **剔除 / 选入**：收掉不想看的项目，支持撤销，状态单独存放、不改手写配置
-- **git 面板**：分支 chip、变更树（文件名/状态过滤）、带行号单文件 diff、提交抽屉（文件清单 / 全部暂存并提交 / 草稿与最近信息）、分支新建 / 首次发布 / 关联远端、提交历史按需加载更多、推送 / 合并 / 放弃合并（写操作先预演；计时等交互不新增请求，未跟踪文件 diff 只读项目内真实 untracked 普通文件）
+- **git 面板**：分支 chip、变更树（文件名/状态过滤）、带行号单文件 diff、提交抽屉（文件清单 / 全部暂存并提交 / 草稿与最近信息）、分支新建 / 首次发布 / 关联远端 / 在浏览器打开远端分支、提交历史按需加载更多、推送 / 合并 / 放弃合并（写操作先预演；计时等交互不新增请求，未跟踪文件 diff 只读项目内真实 untracked 普通文件）
+- **运行控制台增强**：运行中/最近运行实例可一键重启；控制台支持日志关键词过滤、只看错误（客户端启发式）、复制错误摘要（仅处理已加载日志尾部，不新增请求）
 
 ## 与核心的关系（两个独立项目）
 
@@ -80,8 +81,10 @@ DeepSeek Harness（DSH）的悬浮面板插件，是 [devctl](../README.md) 的 
 | POST | `/run` | `{id, task?}` 启动 | **CLI**：`devctl run … --json` |
 | POST | `/build` | `{id, task?, module?, profile?}` 打包（detached，双层锁去重） | **CLI**：`devctl build …` |
 | POST | `/stop` | `{projectId}` 或 `{runId}` 停止 | **CLI**：`devctl stop … --json` |
+| POST | `/restart` | `{projectId}` 或 `{runId}` 重启（停止旧实例 → 同任务/端口再启动） | **CLI**：`devctl restart … --json` |
 | POST | `/exclude` / `/include` | `{id}` 剔除 / 选入 | **CLI** |
-| GET | `/git-detail` | `?id=` 单仓 status + 分支 + numstat（30s 缓存） | 进程内 |
+| GET | `/git-detail` | `?id=&fresh=&parts=local\|refs` 单仓详情（30s 缓存；partial 只重算对应部分） | 进程内 |
+| GET | `/git-remote-url` | `?id=&remote=` 按需读取 remote URL（5min 缓存，仅点击浏览器打开时调用） | 进程内 |
 | GET | `/git-log` | `?id=&branch=&n=` 分支提交（5min 缓存） | 进程内 |
 | GET | `/git-diff` | `?id=&path=&staged=&untracked=` 单文件 diff | 进程内 |
 | POST | `/git-action` | `{id, op, branch?, msg?, paths?, force?, preview?}` | 混合：预演进程内；stage/unstage 进程内；其余 **CLI** |
@@ -234,9 +237,9 @@ dsh plugin --profile <profile> add 'git+https://github.com/<owner>/<repo>.git#<4
 - 本地分支列表点选即切换；远端分支只读展示；可展开某分支的最近提交
 - 变更树：单文件 diff（含未跟踪文件的「全新增」展示）、行数统计、暂存/取消暂存
 - fetch / pull --ff-only / switch / merge / delete / commit / push 都先弹**命令预演确认卡**再执行
-- **打开 git 面板会自动 fetch 一次**（只读远端查询，用于刷新 ahead/behind 与「远端已删」标记）
+- **打开 git 面板**按仓库 5 分钟节流自动 fetch 一次（失败也计时）；手动 `⟳` 只刷新本地详情，不隐式联网；同步按钮/手动 fetch 始终可用
 
-CLI 侧同能力：`devctl git status|branches|files|log|fetch|pull|switch|update|delete|merge|abort|stage|unstage|commit|push`。
+CLI 侧同能力：`devctl git status|branches|files|log|fetch|pull|switch|create|upstream|update|delete|merge|abort|stage|unstage|commit|push`；核心同时支持 `devctl restart <runId|项目>`。
 
 ## 改代码后如何生效
 

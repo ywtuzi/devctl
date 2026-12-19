@@ -432,7 +432,7 @@
 
               h(BranchList, {
                 key: `branches-${seq}`, id, branches: br, cmdBusy, disabled, call, fetching: gitPanel.fetching,
-                onAction: requestGitAction, onOpenDiff: openGitDiff, onNewBranch: () => setGitBranchDraft({ id }),
+                onAction: requestGitAction, onOpenDiff: openGitDiff, onNewBranch: () => setGitBranchDraft({ id }), notify,
               }),
             ),
 

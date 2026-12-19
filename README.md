@@ -95,6 +95,7 @@ node /path/to/devctl/bin/devctl.js build my-api-service
 | `devctl run <项目> [任务] [--port N] [--node X]` | 启动（长驻，立即返回） |
 | `devctl build <项目> [任务] [--timeout ms]` | 构建（阻塞，返回退出码） |
 | `devctl stop <runId\|项目> \| --all` | 停止指定实例或全部 devctl 实例 |
+| `devctl restart <runId\|项目>` | 停止旧实例后按上次任务与端口重新启动（不保存/回放环境变量） |
 | `devctl status [--json]` | 运行中的实例与最近任务 |
 | `devctl logs <runId> [--lines N] [-f]` | 查看日志 |
 | `devctl ports [端口...]` | 端口占用检查，显示占用进程名与 PID |

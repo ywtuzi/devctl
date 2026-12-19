@@ -10,13 +10,15 @@
 
         // 控制台：单个实例的实时日志（首拉 300 行 + 1.2s 增量 tail，webpack.Progress 心跳行入口即丢只计数）、
         // 进程状态与停止 / 打开链接 / 清屏 / 跟随；日志与跟随状态都是本地状态，关掉即丢
-        function Console({ runId, running, recent, idx, busy, isVisible, api, onStop, onBack }) {
+        function Console({ runId, running, recent, idx, busy, isVisible, api, onStop, onRestart, notify, onBack }) {
           // { runId, text, offset, ready, autoScroll, hideProgress, progCount, path, error }
           const [con, setCon] = useState(() => ({ runId, text: '', offset: null, ready: false, autoScroll: true }))
+          const [logQuery, setLogQuery] = useState('')
+          const [onlyErrors, setOnlyErrors] = useState(false)
           const conBodyRef = useRef(null)
           const conStateRef = useRef(con)
           // 缓存上一次日志文本对应的渲染结果：非日志变化（busy/状态/父级重绘）不再 split 300KB
-          const textViewRef = useRef({ text: null, shownText: '' })
+          const textViewRef = useRef({ text: null, plainText: '', lines: [], omitted: 0, errorLines: [] })
           useEffect(() => { conStateRef.current = con }, [con])
 
           // 首拉最近 300 行
@@ -82,18 +84,26 @@
           // 对应的最新记录从 status 里取，避免用过期的快照
           const rec = running.find((r) => r.runId === runId) || recent.find((r) => r.runId === runId) || null
           const isRun = rec && rec.status === 'running'
+          const recTask = rec ? idx.taskDefOf(rec.projectId, rec.task) : null
+          const canRestart = Boolean(rec && recTask && recTask.kind === 'run')
           const progressCount = con.progCount || 0
           // <pre> 里塞几十万字符会拖垮 re-render，只渲染尾部 1500 行
           const MAX_RENDER_LINES = 1500
-          let shownText
-          if (textViewRef.current.text === con.text) {
-            shownText = textViewRef.current.shownText
-          } else {
+          if (textViewRef.current.text !== con.text) {
             const shownLines = con.text.split('\n')
-            shownText = shownLines.length > MAX_RENDER_LINES
-              ? tf('consoleOmitted', { n: shownLines.length - MAX_RENDER_LINES }) + shownLines.slice(-MAX_RENDER_LINES).join('\n')
-              : con.text
-            textViewRef.current = { text: con.text, shownText }
+            const omitted = Math.max(0, shownLines.length - MAX_RENDER_LINES)
+            const lines = omitted ? shownLines.slice(-MAX_RENDER_LINES) : shownLines
+            const plainText = omitted ? tf('consoleOmitted', { n: omitted }) + lines.join('\n') : con.text
+            textViewRef.current = { text: con.text, plainText, lines, omitted, errorLines: filterLogLines(lines, '', true) }
+          }
+          const textView = textViewRef.current
+          const filteringLog = Boolean(logQuery.trim() || onlyErrors)
+          let shownText = textView.plainText
+          if (filteringLog) {
+            const matched = filterLogLines(textView.lines, logQuery, onlyErrors)
+            shownText = matched.length
+              ? (textView.omitted ? tf('consoleOmitted', { n: textView.omitted }) : '') + matched.join('\n')
+              : t('logNoMatch')
           }
           const kindLabel = rec && (idx.runningByProject[rec.projectId] || idx.buildingByProject[rec.projectId])
             ? (idx.runningByProject[rec.projectId] ? t('running') : t('building'))
@@ -118,6 +128,13 @@
               h('div', { style: styles.meta }, rec ? rec.cwd : '')),
 
             h('div', { style: styles.conToolbar },
+              canRestart
+                ? h('button', {
+                    style: { ...styles.btn, ...styles.btnGhost },
+                    disabled: busy === rec.runId,
+                    onClick: () => onRestart(rec, true),
+                  }, t('restart'))
+                : null,
               isRun
                 ? h('button', {
                     style: { ...styles.btn, ...styles.btnStop },
@@ -136,6 +153,30 @@
                     style: con.hideProgress !== false ? { ...styles.btn, ...styles.btnRun } : styles.btn,
                     onClick: () => setCon((c) => ({ ...c, hideProgress: c.hideProgress === false })),
                   }, con.hideProgress !== false ? `✓ ${tf('hideProgress', { n: progressCount })}` : tf('hideProgress', { n: progressCount }))
+                : null,
+              h('input', {
+                style: { ...styles.search, flex: '1 1 110px', minWidth: 80 },
+                value: logQuery,
+                placeholder: t('logFilterPh'),
+                title: t('logFilterHint'),
+                onChange: (e) => setLogQuery(e.target.value),
+              }),
+              h('button', {
+                style: onlyErrors ? { ...styles.btn, ...styles.btnRun } : styles.btn,
+                onClick: () => setOnlyErrors((v) => !v),
+              }, onlyErrors ? `✓ ${t('logOnlyErrors')}` : t('logOnlyErrors')),
+              textView.errorLines.length
+                ? h('button', {
+                    style: { ...styles.btn, ...styles.btnGhost },
+                    title: t('logFilterHint'),
+                    onClick: () => {
+                      try {
+                        navigator.clipboard?.writeText(textView.errorLines.join('\n'))
+                          .then(() => notify && notify({ text: t('copied') }))
+                          .catch(() => {})
+                      } catch { /* ignore */ }
+                    },
+                  }, tf('logCopyErrors', { n: textView.errorLines.length }))
                 : null),
 
             con.error ? h('div', { style: { color: 'var(--dsw-alias-state-error-primary)', marginBottom: 6 } }, con.error) : null,

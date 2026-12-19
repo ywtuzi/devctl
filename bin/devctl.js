@@ -5,7 +5,7 @@ import { join, resolve } from 'node:path'
 import { findRoot, loadConfig, statePaths, loadPrefs, savePrefs, togglePrefs, CONFIG_FILENAME } from '../src/config.js'
 import { ensureConfigFile } from '../src/configfile.js'
 import { scan, scanDetailed, summarize, toWireProject } from '../src/scan.js'
-import { startRun, buildTask, stopRun, readLog, readStatus, isAlive, readRecord, acquireBuildLock, adoptBuildLock, releaseBuildLock, housekeep, repairState } from '../src/runner.js'
+import { startRun, buildTask, stopRun, restartRun, readLog, readStatus, isAlive, readRecord, acquireBuildLock, adoptBuildLock, releaseBuildLock, housekeep, repairState } from '../src/runner.js'
 import { diagnosePort } from '../src/ports.js'
 import { listNodeVersions, resolveJava, resolveMaven } from '../src/toolchain.js'
 import { c, renderTable, statusIcon, fmtDuration, printWarnings } from '../src/ui.js'
@@ -434,6 +434,23 @@ async function cmdStop(opts, ctx) {
   }
 }
 
+async function cmdRestart(opts, ctx) {
+  const target = opts._[1]
+  if (!target) fail('用法: devctl restart <runId|项目ID>')
+  const projects = scan(ctx.root, ctx.config)
+  const result = await restartRun({ root: ctx.root, config: ctx.config, projects, target })
+  if (opts.json) {
+    console.log(JSON.stringify(result, null, 2))
+    return
+  }
+  console.log(`${c.green('●')} ${c.bold(result.projectId)} ${c.dim(result.task)} 已重启`)
+  if (result.url) console.log(`  URL   ${c.blue(result.url)}`)
+  if (result.port) console.log(`  端口  ${result.port}`)
+  console.log(`  PID   ${result.pid}`)
+  console.log(`  日志  ${c.dim(result.logPath)}`)
+  printWarnings(result.warnings || [], '  ')
+}
+
 async function cmdPorts(opts, ctx) {
   let targets = opts._.slice(1).map(Number).filter((n) => !Number.isNaN(n))
   if (!targets.length) {
@@ -780,6 +797,7 @@ ${c.bold('devctl')} —— 多仓工作区项目运行器
   ${c.blue('run')} <项目> [任务]        启动（长驻，立即返回）
   ${c.blue('build')} <项目> [任务]      构建（阻塞，结束返回退出码）
   ${c.blue('stop')} <runId|项目> | --all  停止指定实例或全部实例
+  ${c.blue('restart')} <runId|项目>        停止旧实例后按上次任务与端口重新启动
   ${c.blue('status')}                   查看运行中实例与最近任务
   ${c.blue('logs')} <runId> [-f]        查看日志
   ${c.blue('ports')} [端口...]          端口占用检查
@@ -875,6 +893,8 @@ async function main() {
       return cmdLogs(opts, ctx)
     case 'stop':
       return cmdStop(opts, ctx)
+    case 'restart':
+      return cmdRestart(opts, ctx)
     case 'ports':
       return cmdPorts(opts, ctx)
     case 'exclude':

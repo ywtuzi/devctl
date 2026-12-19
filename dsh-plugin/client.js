@@ -291,6 +291,69 @@ window.__ModuleLoader__.load({
         || null
     }
 
+    /** 'origin/feature/x' → { remote: 'origin', branch: 'feature/x' }；没有 remote 前缀返回 null */
+    function splitRemoteRef(ref) {
+      const s = String(ref == null ? '' : ref).trim()
+      const i = s.indexOf('/')
+      if (i <= 0 || i === s.length - 1) return null
+      return { remote: s.slice(0, i), branch: s.slice(i + 1) }
+    }
+
+    /**
+     * 把 git remote URL 转成浏览器可打开的仓库分支地址。
+     * 支持 http(s)/ssh/git 与 scp-like（git@host:owner/repo.git）；本地路径/未知协议返回 null。
+     * 常见托管使用各自路径规则，自建 GitHub 或域名含 gitlab 的自建 GitLab 走对应规则，其余默认 GitHub 风格 /tree/。
+     */
+    function remoteWebUrl(raw, branch) {
+      if (typeof raw !== 'string' || typeof branch !== 'string') return null
+      const text = raw.trim()
+      const br = branch.trim()
+      if (!text || !br || br.startsWith('/') || br.endsWith('/') || br.includes('..')) return null
+      let protocol = 'https:'
+      let hostname = ''
+      let authority = ''
+      let repoPath = ''
+      if (/^[A-Za-z]:[\\/]/.test(text)) return null // Windows 本地路径
+      const scp = /^[^@\s/\\]+@([^:/\s\\]+):(.+)$/.exec(text)
+      if (!text.includes('://') && scp) {
+        hostname = scp[1]
+        authority = scp[1]
+        repoPath = scp[2]
+      } else {
+        let u
+        try { u = new URL(text) } catch { return null }
+        if (!['http:', 'https:', 'ssh:', 'git:'].includes(u.protocol)) return null
+        hostname = u.hostname
+        if (!hostname) return null
+        protocol = u.protocol === 'http:' ? 'http:' : 'https:'
+        authority = (u.protocol === 'http:' || u.protocol === 'https:') ? u.host : u.hostname
+        repoPath = u.pathname
+      }
+      repoPath = repoPath.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '').replace(/\.git$/i, '').replace(/\/+$/g, '')
+      if (!repoPath) return null
+      const encoded = br.split('/').map(encodeURIComponent).join('/')
+      const base = `${protocol}//${authority}/${repoPath}`
+      const h = hostname.toLowerCase()
+      if (h === 'bitbucket.org') return `${base}/src/${encoded}/`
+      if (h === 'gitlab.com' || h.includes('gitlab')) return `${base}/-/tree/${encoded}`
+      return `${base}/tree/${encoded}`
+    }
+
+    /** 控制台“只看错误”的启发式判定（只处理已加载日志尾部，纯客户端） */
+    const LOG_ERROR_RE = /(?:^|\s)(?:error|fatal|failed|failure|exception|traceback|unhandled)\b|\[ERROR\]|npm ERR!|error TS\d+|✗|✖|TypeError:|ReferenceError:|SyntaxError:/i
+
+    function filterLogLines(lines, query = '', onlyErrors = false) {
+      const list = lines || []
+      const q = String(query == null ? '' : query).trim().toLowerCase()
+      if (!q && !onlyErrors) return list
+      return list.filter((line) => {
+        const s = String(line)
+        if (onlyErrors && !LOG_ERROR_RE.test(s)) return false
+        if (q && !s.toLowerCase().includes(q)) return false
+        return true
+      })
+    }
+
     /**
      * unified diff 单行分类：hunk 段头 / 文件头 meta / 新增 / 删除 / 不渲染的 diff 头 / 上下文。
      * state 可选：顺序解析时传入同一个 { inHunk }，避免把 hunk 内以 `+++ ` / `--- ` 开头的
@@ -381,7 +444,7 @@ window.__ModuleLoader__.load({
       }
       return { taskDefOf, runInstances, buildInstances, runningByProject, buildingByProject }
     }
-      return { ANSI_RE, GROUPS, PLATFORM_ORDER, NOT_A_PACKAGE, stripAnsi, groupOf, bareName, fmt, elapsedOf, errorSummary, remoteOf, matchesQuery, lastBuildByProject, taskGroups, verbOf, stopOutcome, taskText, buildTree, numstatOf, statOf, countTree, collectPaths, applyStateFilter, filterChangedFiles, uniqueFileCount, stagedForCommit, sortLocals, filterRemotes, hasRemoteTwin, remoteTwin, diffLineKind, diffLineKinds, diffCountsFromKinds, diffLineNumbers, diffCounts, instanceIndex }
+      return { ANSI_RE, GROUPS, PLATFORM_ORDER, NOT_A_PACKAGE, LOG_ERROR_RE, stripAnsi, groupOf, bareName, fmt, elapsedOf, errorSummary, remoteOf, matchesQuery, lastBuildByProject, taskGroups, verbOf, stopOutcome, taskText, buildTree, numstatOf, statOf, countTree, collectPaths, applyStateFilter, filterChangedFiles, uniqueFileCount, stagedForCommit, sortLocals, filterRemotes, hasRemoteTwin, remoteTwin, splitRemoteRef, remoteWebUrl, filterLogLines, diffLineKind, diffLineKinds, diffCountsFromKinds, diffLineNumbers, diffCounts, instanceIndex }
     })()
 /* __DEVCTL_LOGIC_END__ */
     // 面板纯逻辑（分组 / 时长 / 任务文案 / 搜索匹配 …）来自 client/logic.js，见上方生成块
@@ -412,6 +475,9 @@ window.__ModuleLoader__.load({
       filterRemotes,
       hasRemoteTwin,
       remoteTwin,
+      splitRemoteRef,
+      remoteWebUrl,
+      filterLogLines,
       diffLineKind,
       diffLineKinds,
       diffLineNumbers,
@@ -708,6 +774,9 @@ window.__ModuleLoader__.load({
           'git.newBranchHint': '从当前 HEAD 新建并切换到新分支，不会改动工作区内容',
           'git.newBranchPh': '新分支名，例如 feature/login',
           'git.newBranchNext': '下一步',
+          'git.openRemoteTip': '在浏览器打开 {ref}',
+          'git.remoteNoWebUrl': '该远端地址不是可识别的网页仓库：{url}',
+          'git.remoteOpenFail': '打开远端失败：{reason}',
           'git.trackCreate': '创建本地跟踪分支 ',
           'git.vsBase': '相对',
           'git.baseBehind': '落后',
@@ -806,6 +875,13 @@ window.__ModuleLoader__.load({
           'busyRunning': '{id} 已在执行中（{runId}）',
           'taskStarted': '{id} · {task}{scope} 已开始',
           'stopped': '{id} 已停止',
+          'restart': '重启',
+          'restarted': '{id} 已重启',
+          'logFilterPh': '过滤日志…',
+          'logFilterHint': '只过滤当前已加载日志的尾部（最多 1500 行）',
+          'logOnlyErrors': '只看错误',
+          'logNoMatch': '没有匹配的日志',
+          'logCopyErrors': '复制错误 ({n})',
           'buildAborted': '{id} 打包已中止',
           'debugPort': '调试端口',
           'debugPortHint': '{port}（IDE attach 到 localhost:{port}）',
@@ -932,6 +1008,9 @@ window.__ModuleLoader__.load({
           'git.newBranchHint': 'Create and switch to a new branch from the current HEAD; working tree is untouched',
           'git.newBranchPh': 'New branch name, e.g. feature/login',
           'git.newBranchNext': 'Next',
+          'git.openRemoteTip': 'Open {ref} in browser',
+          'git.remoteNoWebUrl': 'Remote is not a recognizable web repository: {url}',
+          'git.remoteOpenFail': 'Failed to open remote: {reason}',
           'git.trackCreate': 'Create tracking branch ',
           'git.vsBase': 'vs',
           'git.baseBehind': 'behind',
@@ -1030,6 +1109,13 @@ window.__ModuleLoader__.load({
           'busyRunning': '{id} is already running ({runId})',
           'taskStarted': '{id} · {task}{scope} started',
           'stopped': '{id} stopped',
+          'restart': 'Restart',
+          'restarted': '{id} restarted',
+          'logFilterPh': 'Filter logs…',
+          'logFilterHint': 'Filters only the loaded log tail (up to 1500 lines)',
+          'logOnlyErrors': 'Errors only',
+          'logNoMatch': 'No matching log lines',
+          'logCopyErrors': 'Copy errors ({n})',
           'buildAborted': '{id} build aborted',
           'debugPort': 'Debug port',
           'debugPortHint': '{port} (attach the IDE to localhost:{port})',
@@ -1439,6 +1525,16 @@ window.__ModuleLoader__.load({
             }
           }
           const stop = (rec, okText) => act(rec.runId, () => stopRec(rec, okText))
+          const restart = async (rec, openConsole = false) => {
+            let nextRunId = null
+            await act(rec.runId, async () => {
+              const r = await api.post('/restart', { runId: rec.runId })
+              const result = (r && r.result) || r || {}
+              nextRunId = result.runId || null
+              return `${tf('restarted', { id: rec.projectId })} · ${rec.task}${result.url ? ` → ${result.url}` : ''}`
+            })
+            if (openConsole && nextRunId) setView({ name: 'console', runId: nextRunId })
+          }
           const toggleMember = (id, mode) =>
             act(id, async () => {
               const r = await api.post(mode === 'exclude' ? '/exclude' : '/include', { id })
@@ -1530,7 +1626,7 @@ window.__ModuleLoader__.load({
             h(ProjectList, {
               hidden: view.name !== 'list',
               projects, excluded, gitBranches, gitKnown, loading, busy, idx, lastBuild,
-              onAction: requestAction, onStop: stop, onToggleMember: toggleMember,
+              onAction: requestAction, onStop: stop, onRestart: restart, onToggleMember: toggleMember,
               onOpenConsole: openConsole, onOpenGit: openGit,
             }),
             view.name === 'git'
@@ -1542,7 +1638,7 @@ window.__ModuleLoader__.load({
             view.name === 'console'
               ? h(Console, {
                   runId: view.runId, running, recent, idx, busy, isVisible, api,
-                  onStop: stop, onBack: backToList,
+                  onStop: stop, onRestart: restart, notify, onBack: backToList,
                 })
               : null,
             h(NoticeBar, { notices, onDismiss: dismissNotice }),
@@ -1556,7 +1652,7 @@ window.__ModuleLoader__.load({
         // 项目列表：搜索框、运行中/打包中实例行、分组折叠、项目行与任务 chips、已剔除区；
         // 搜索词 / 展开项 / 折叠分组是本地状态，所有动作经回调交给 Panel
         // hidden：被 git/控制台覆盖层挡住时只隐藏不卸载，保住搜索词与展开态
-        function ProjectList({ hidden, projects, excluded, gitBranches, gitKnown, loading, busy, idx, lastBuild, onAction, onStop, onToggleMember, onOpenConsole, onOpenGit }) {
+        function ProjectList({ hidden, projects, excluded, gitBranches, gitKnown, loading, busy, idx, lastBuild, onAction, onStop, onRestart, onToggleMember, onOpenConsole, onOpenGit }) {
           const [query, setQuery] = useState('')
           const [expanded, setExpanded] = useState(null)
           // 分组折叠（localStorage 记忆）：项目多时收起不关心的组
@@ -1588,12 +1684,18 @@ window.__ModuleLoader__.load({
               onClick: () => onAction(p, tk, kind),
             }, taskText(tk, t))
 
-          const liveRow = (key, r, okText) =>
+          const liveRow = (key, r, okText, canRestart = false) =>
             h('div', { key, style: styles.row },
               h('div', { style: styles.name },
                 h('span', { style: key.startsWith('run') ? styles.dot : styles.dotBuild }), r.projectId,
                 h('div', { style: styles.meta }, `${r.task}${r.url ? ` · ${r.url}` : ''} · ${elapsedOf(r.startedAt)}`)),
               h('button', { style: styles.btn, onClick: () => onOpenConsole(r.runId) }, t('console')),
+              canRestart
+                ? h('button', {
+                    style: { ...styles.btn, ...styles.btnGhost }, disabled: busy === r.runId,
+                    onClick: () => onRestart(r),
+                  }, t('restart'))
+                : null,
               h('button', {
                 style: { ...styles.btn, ...styles.btnStop }, disabled: busy === r.runId,
                 onClick: () => onStop(r, okText),
@@ -1601,7 +1703,7 @@ window.__ModuleLoader__.load({
           const rows = []
           if (runInstances.length) {
             rows.push(h('div', { key: 'h-run', style: styles.liveTitle }, `${t('running')} ${runInstances.length}`))
-            for (const r of runInstances) rows.push(liveRow(`run-${r.runId}`, r, tf('stopped', { id: r.projectId })))
+            for (const r of runInstances) rows.push(liveRow(`run-${r.runId}`, r, tf('stopped', { id: r.projectId }), true))
           }
           if (buildInstances.length) {
             rows.push(h('div', { key: 'h-build', style: styles.liveTitle }, `${t('building')} ${buildInstances.length}`))
@@ -1869,13 +1971,15 @@ window.__ModuleLoader__.load({
 
         // 控制台：单个实例的实时日志（首拉 300 行 + 1.2s 增量 tail，webpack.Progress 心跳行入口即丢只计数）、
         // 进程状态与停止 / 打开链接 / 清屏 / 跟随；日志与跟随状态都是本地状态，关掉即丢
-        function Console({ runId, running, recent, idx, busy, isVisible, api, onStop, onBack }) {
+        function Console({ runId, running, recent, idx, busy, isVisible, api, onStop, onRestart, notify, onBack }) {
           // { runId, text, offset, ready, autoScroll, hideProgress, progCount, path, error }
           const [con, setCon] = useState(() => ({ runId, text: '', offset: null, ready: false, autoScroll: true }))
+          const [logQuery, setLogQuery] = useState('')
+          const [onlyErrors, setOnlyErrors] = useState(false)
           const conBodyRef = useRef(null)
           const conStateRef = useRef(con)
           // 缓存上一次日志文本对应的渲染结果：非日志变化（busy/状态/父级重绘）不再 split 300KB
-          const textViewRef = useRef({ text: null, shownText: '' })
+          const textViewRef = useRef({ text: null, plainText: '', lines: [], omitted: 0, errorLines: [] })
           useEffect(() => { conStateRef.current = con }, [con])
 
           // 首拉最近 300 行
@@ -1941,18 +2045,26 @@ window.__ModuleLoader__.load({
           // 对应的最新记录从 status 里取，避免用过期的快照
           const rec = running.find((r) => r.runId === runId) || recent.find((r) => r.runId === runId) || null
           const isRun = rec && rec.status === 'running'
+          const recTask = rec ? idx.taskDefOf(rec.projectId, rec.task) : null
+          const canRestart = Boolean(rec && recTask && recTask.kind === 'run')
           const progressCount = con.progCount || 0
           // <pre> 里塞几十万字符会拖垮 re-render，只渲染尾部 1500 行
           const MAX_RENDER_LINES = 1500
-          let shownText
-          if (textViewRef.current.text === con.text) {
-            shownText = textViewRef.current.shownText
-          } else {
+          if (textViewRef.current.text !== con.text) {
             const shownLines = con.text.split('\n')
-            shownText = shownLines.length > MAX_RENDER_LINES
-              ? tf('consoleOmitted', { n: shownLines.length - MAX_RENDER_LINES }) + shownLines.slice(-MAX_RENDER_LINES).join('\n')
-              : con.text
-            textViewRef.current = { text: con.text, shownText }
+            const omitted = Math.max(0, shownLines.length - MAX_RENDER_LINES)
+            const lines = omitted ? shownLines.slice(-MAX_RENDER_LINES) : shownLines
+            const plainText = omitted ? tf('consoleOmitted', { n: omitted }) + lines.join('\n') : con.text
+            textViewRef.current = { text: con.text, plainText, lines, omitted, errorLines: filterLogLines(lines, '', true) }
+          }
+          const textView = textViewRef.current
+          const filteringLog = Boolean(logQuery.trim() || onlyErrors)
+          let shownText = textView.plainText
+          if (filteringLog) {
+            const matched = filterLogLines(textView.lines, logQuery, onlyErrors)
+            shownText = matched.length
+              ? (textView.omitted ? tf('consoleOmitted', { n: textView.omitted }) : '') + matched.join('\n')
+              : t('logNoMatch')
           }
           const kindLabel = rec && (idx.runningByProject[rec.projectId] || idx.buildingByProject[rec.projectId])
             ? (idx.runningByProject[rec.projectId] ? t('running') : t('building'))
@@ -1977,6 +2089,13 @@ window.__ModuleLoader__.load({
               h('div', { style: styles.meta }, rec ? rec.cwd : '')),
 
             h('div', { style: styles.conToolbar },
+              canRestart
+                ? h('button', {
+                    style: { ...styles.btn, ...styles.btnGhost },
+                    disabled: busy === rec.runId,
+                    onClick: () => onRestart(rec, true),
+                  }, t('restart'))
+                : null,
               isRun
                 ? h('button', {
                     style: { ...styles.btn, ...styles.btnStop },
@@ -1995,6 +2114,30 @@ window.__ModuleLoader__.load({
                     style: con.hideProgress !== false ? { ...styles.btn, ...styles.btnRun } : styles.btn,
                     onClick: () => setCon((c) => ({ ...c, hideProgress: c.hideProgress === false })),
                   }, con.hideProgress !== false ? `✓ ${tf('hideProgress', { n: progressCount })}` : tf('hideProgress', { n: progressCount }))
+                : null,
+              h('input', {
+                style: { ...styles.search, flex: '1 1 110px', minWidth: 80 },
+                value: logQuery,
+                placeholder: t('logFilterPh'),
+                title: t('logFilterHint'),
+                onChange: (e) => setLogQuery(e.target.value),
+              }),
+              h('button', {
+                style: onlyErrors ? { ...styles.btn, ...styles.btnRun } : styles.btn,
+                onClick: () => setOnlyErrors((v) => !v),
+              }, onlyErrors ? `✓ ${t('logOnlyErrors')}` : t('logOnlyErrors')),
+              textView.errorLines.length
+                ? h('button', {
+                    style: { ...styles.btn, ...styles.btnGhost },
+                    title: t('logFilterHint'),
+                    onClick: () => {
+                      try {
+                        navigator.clipboard?.writeText(textView.errorLines.join('\n'))
+                          .then(() => notify && notify({ text: t('copied') }))
+                          .catch(() => {})
+                      } catch { /* ignore */ }
+                    },
+                  }, tf('logCopyErrors', { n: textView.errorLines.length }))
                 : null),
 
             con.error ? h('div', { style: { color: 'var(--dsw-alias-state-error-primary)', marginBottom: 6 } }, con.error) : null,
@@ -2442,7 +2585,7 @@ window.__ModuleLoader__.load({
 
               h(BranchList, {
                 key: `branches-${seq}`, id, branches: br, cmdBusy, disabled, call, fetching: gitPanel.fetching,
-                onAction: requestGitAction, onOpenDiff: openGitDiff, onNewBranch: () => setGitBranchDraft({ id }),
+                onAction: requestGitAction, onOpenDiff: openGitDiff, onNewBranch: () => setGitBranchDraft({ id }), notify,
               }),
             ),
 
@@ -2762,7 +2905,7 @@ window.__ModuleLoader__.load({
         }
         // 分支列表：本地 / 远端两组分支行（GitLens 式两行：名称+徽标+悬浮操作 / 短 sha+主题+时间），
         // 分支搜索、远端区折叠、提交记录展开与缓存都是本地状态；行点击展开提交记录，写操作经 onAction 预演
-        function BranchList({ id, branches, cmdBusy, disabled, call, fetching, onAction, onOpenDiff, onNewBranch }) {
+        function BranchList({ id, branches, cmdBusy, disabled, call, fetching, onAction, onOpenDiff, onNewBranch, notify }) {
           const [gitQuery, setGitQuery] = useState('')
           // 远端分支默认收起（本地分支常看，远端只在需要切/建分支时展开）
           const [gitRemoteOpen, setGitRemoteOpen] = useState(false)
@@ -2775,6 +2918,29 @@ window.__ModuleLoader__.load({
           const LOG_MAX = 100
           // 提交记录展开：{ [`${id}:${sha}`]: { loading, files, error } }；有 key = 展开
           const [gitCommitOpen, setGitCommitOpen] = useState({})
+          const [openingRemote, setOpeningRemote] = useState('')
+
+          // 点击「↗」才懒解析 remote URL（服务端 5min 缓存），并先同步开空白页避免 await 后被浏览器拦截
+          const openRemoteInBrowser = async (remoteName, branchName, label) => {
+            const key = label || `${remoteName}/${branchName}`
+            let popup = null
+            try { if (typeof window !== 'undefined') popup = window.open('', '_blank') } catch { /* 弹窗被拦截走 fallback */ }
+            if (popup) { try { popup.opener = null } catch { /* ignore */ } }
+            setOpeningRemote(key)
+            try {
+              const r = await call(`/git-remote-url?id=${encodeURIComponent(id)}&remote=${encodeURIComponent(remoteName)}`)
+              if (!r || r.ok === false) throw new Error((r && r.error) || t('git.unknownReason'))
+              const url = remoteWebUrl(r.url, branchName)
+              if (!url) throw new Error(tf('git.remoteNoWebUrl', { url: String(r.url || '') }))
+              if (popup) popup.location.href = url
+              else if (typeof window !== 'undefined') window.open(url, '_blank', 'noopener,noreferrer')
+            } catch (e) {
+              try { if (popup) popup.close() } catch { /* ignore */ }
+              if (notify) notify({ error: tf('git.remoteOpenFail', { reason: errorSummary(e && e.message, 300) }) })
+            } finally {
+              setOpeningRemote('')
+            }
+          }
 
           // 展开/收起分支提交记录：首次展开才请求（1 次 spawn，服务端 5min 缓存兜底）
           const toggleBranchLog = (section, branch) => {
@@ -2863,6 +3029,7 @@ window.__ModuleLoader__.load({
 
           const branchRow = (b) => {
             const twin = !b.upstream ? remoteTwin(remoteNames, b.name) : null
+            const upstreamRef = b.upstream && !b.gone ? splitRemoteRef(b.upstream) : null
             return h('div', { key: `local-${b.name}`, className: 'devctl-branch-row', style: { padding: '1px 0', cursor: 'pointer' }, title: t('git.historyTip'), onClick: rowClick('local', b.name) },
               h('div', {
                 // position:relative —— 悬浮操作按钮层的定位锚点
@@ -2877,6 +3044,15 @@ window.__ModuleLoader__.load({
                 remoteBadge(b, remoteNames),
                 // 悬浮操作按钮：绝对定位悬浮层（CSS 已定，不占布局空间）
                 h('span', { className: 'devctl-branch-actions' },
+                  // 本地分支已设置 upstream：打开对应的远端分支页面
+                  upstreamRef
+                    ? h('button', {
+                        style: { ...styles.btn, ...styles.btnGhost, fontSize: 10, padding: '1px 6px' },
+                        disabled,
+                        title: tf('git.openRemoteTip', { ref: b.upstream }),
+                        onClick: (e) => { e.stopPropagation(); openRemoteInBrowser(upstreamRef.remote, upstreamRef.branch, b.upstream) },
+                      }, openingRemote === b.upstream ? '…' : '↗')
+                    : null,
                   // 切换分支：独立按钮（原行点击切换已取消）
                   !b.current
                     ? h('button', {
@@ -2933,6 +3109,7 @@ window.__ModuleLoader__.load({
             // 去掉 origin/ 前缀：git switch <name> 会 DWIM 自动建本地跟踪分支
             const short = r.name.replace(/^[^/]+\//, '')
             const exists = localAll.some((b) => b.name === short)
+            const remoteRef = splitRemoteRef(r.name)
             // 与本地分支行同构：行点击展开提交记录，切换走悬浮按钮
             return h('div', { key: `remote-${r.name}`, className: 'devctl-branch-row', style: { padding: '1px 0', cursor: 'pointer' }, title: t('git.historyTip'), onClick: rowClick('remote', r.name) },
               h('div', { style: { position: 'relative', display: 'flex', alignItems: 'center', gap: 6, padding: '3px 8px', borderRadius: 6 } },
@@ -2944,6 +3121,14 @@ window.__ModuleLoader__.load({
                   exists ? null : h('span', { style: { ...styles.meta, fontSize: 10, flexShrink: 0 } }, '+track')),
                 // 悬浮操作：切换（git switch DWIM：本地没有则建跟踪分支）
                 h('span', { className: 'devctl-branch-actions' },
+                  remoteRef
+                    ? h('button', {
+                        style: { ...styles.btn, ...styles.btnGhost, fontSize: 10, padding: '1px 6px' },
+                        disabled,
+                        title: tf('git.openRemoteTip', { ref: r.name }),
+                        onClick: (e) => { e.stopPropagation(); openRemoteInBrowser(remoteRef.remote, remoteRef.branch, r.name) },
+                      }, openingRemote === r.name ? '…' : '↗')
+                    : null,
                   h('button', {
                     style: { ...styles.btn, fontSize: 10, padding: '1px 6px' },
                     disabled,

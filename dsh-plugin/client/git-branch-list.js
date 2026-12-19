@@ -1,6 +1,6 @@
         // 分支列表：本地 / 远端两组分支行（GitLens 式两行：名称+徽标+悬浮操作 / 短 sha+主题+时间），
         // 分支搜索、远端区折叠、提交记录展开与缓存都是本地状态；行点击展开提交记录，写操作经 onAction 预演
-        function BranchList({ id, branches, cmdBusy, disabled, call, fetching, onAction, onOpenDiff, onNewBranch }) {
+        function BranchList({ id, branches, cmdBusy, disabled, call, fetching, onAction, onOpenDiff, onNewBranch, notify }) {
           const [gitQuery, setGitQuery] = useState('')
           // 远端分支默认收起（本地分支常看，远端只在需要切/建分支时展开）
           const [gitRemoteOpen, setGitRemoteOpen] = useState(false)
@@ -13,6 +13,29 @@
           const LOG_MAX = 100
           // 提交记录展开：{ [`${id}:${sha}`]: { loading, files, error } }；有 key = 展开
           const [gitCommitOpen, setGitCommitOpen] = useState({})
+          const [openingRemote, setOpeningRemote] = useState('')
+
+          // 点击「↗」才懒解析 remote URL（服务端 5min 缓存），并先同步开空白页避免 await 后被浏览器拦截
+          const openRemoteInBrowser = async (remoteName, branchName, label) => {
+            const key = label || `${remoteName}/${branchName}`
+            let popup = null
+            try { if (typeof window !== 'undefined') popup = window.open('', '_blank') } catch { /* 弹窗被拦截走 fallback */ }
+            if (popup) { try { popup.opener = null } catch { /* ignore */ } }
+            setOpeningRemote(key)
+            try {
+              const r = await call(`/git-remote-url?id=${encodeURIComponent(id)}&remote=${encodeURIComponent(remoteName)}`)
+              if (!r || r.ok === false) throw new Error((r && r.error) || t('git.unknownReason'))
+              const url = remoteWebUrl(r.url, branchName)
+              if (!url) throw new Error(tf('git.remoteNoWebUrl', { url: String(r.url || '') }))
+              if (popup) popup.location.href = url
+              else if (typeof window !== 'undefined') window.open(url, '_blank', 'noopener,noreferrer')
+            } catch (e) {
+              try { if (popup) popup.close() } catch { /* ignore */ }
+              if (notify) notify({ error: tf('git.remoteOpenFail', { reason: errorSummary(e && e.message, 300) }) })
+            } finally {
+              setOpeningRemote('')
+            }
+          }
 
           // 展开/收起分支提交记录：首次展开才请求（1 次 spawn，服务端 5min 缓存兜底）
           const toggleBranchLog = (section, branch) => {
@@ -101,6 +124,7 @@
 
           const branchRow = (b) => {
             const twin = !b.upstream ? remoteTwin(remoteNames, b.name) : null
+            const upstreamRef = b.upstream && !b.gone ? splitRemoteRef(b.upstream) : null
             return h('div', { key: `local-${b.name}`, className: 'devctl-branch-row', style: { padding: '1px 0', cursor: 'pointer' }, title: t('git.historyTip'), onClick: rowClick('local', b.name) },
               h('div', {
                 // position:relative —— 悬浮操作按钮层的定位锚点
@@ -115,6 +139,15 @@
                 remoteBadge(b, remoteNames),
                 // 悬浮操作按钮：绝对定位悬浮层（CSS 已定，不占布局空间）
                 h('span', { className: 'devctl-branch-actions' },
+                  // 本地分支已设置 upstream：打开对应的远端分支页面
+                  upstreamRef
+                    ? h('button', {
+                        style: { ...styles.btn, ...styles.btnGhost, fontSize: 10, padding: '1px 6px' },
+                        disabled,
+                        title: tf('git.openRemoteTip', { ref: b.upstream }),
+                        onClick: (e) => { e.stopPropagation(); openRemoteInBrowser(upstreamRef.remote, upstreamRef.branch, b.upstream) },
+                      }, openingRemote === b.upstream ? '…' : '↗')
+                    : null,
                   // 切换分支：独立按钮（原行点击切换已取消）
                   !b.current
                     ? h('button', {
@@ -171,6 +204,7 @@
             // 去掉 origin/ 前缀：git switch <name> 会 DWIM 自动建本地跟踪分支
             const short = r.name.replace(/^[^/]+\//, '')
             const exists = localAll.some((b) => b.name === short)
+            const remoteRef = splitRemoteRef(r.name)
             // 与本地分支行同构：行点击展开提交记录，切换走悬浮按钮
             return h('div', { key: `remote-${r.name}`, className: 'devctl-branch-row', style: { padding: '1px 0', cursor: 'pointer' }, title: t('git.historyTip'), onClick: rowClick('remote', r.name) },
               h('div', { style: { position: 'relative', display: 'flex', alignItems: 'center', gap: 6, padding: '3px 8px', borderRadius: 6 } },
@@ -182,6 +216,14 @@
                   exists ? null : h('span', { style: { ...styles.meta, fontSize: 10, flexShrink: 0 } }, '+track')),
                 // 悬浮操作：切换（git switch DWIM：本地没有则建跟踪分支）
                 h('span', { className: 'devctl-branch-actions' },
+                  remoteRef
+                    ? h('button', {
+                        style: { ...styles.btn, ...styles.btnGhost, fontSize: 10, padding: '1px 6px' },
+                        disabled,
+                        title: tf('git.openRemoteTip', { ref: r.name }),
+                        onClick: (e) => { e.stopPropagation(); openRemoteInBrowser(remoteRef.remote, remoteRef.branch, r.name) },
+                      }, openingRemote === r.name ? '…' : '↗')
+                    : null,
                   h('button', {
                     style: { ...styles.btn, fontSize: 10, padding: '1px 6px' },
                     disabled,

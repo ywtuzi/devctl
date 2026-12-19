@@ -20,6 +20,7 @@ import {
   readRecord,
   readStatus,
   runIdFor,
+  restartRun,
   startRun,
   stopRun,
   writeRecord,
@@ -164,6 +165,23 @@ try {
   assert.equal(isAlive(runningRecord.pid), false)
   assert.equal(readRecord(root, runningRecord.runId).status, 'stopped')
   assert.equal(readStatus(root).running.length, 0)
+
+  // 一键重启（停止记录 → 重跑）与运行中重启（先安全停旧进程，再起新进程，不复用旧 pid）
+  const restarted = await restartRun({ root, config, projects: [project], target: runningRecord.runId })
+  assert.notEqual(restarted.runId, runningRecord.runId)
+  assert.equal(restarted.status, 'running')
+  assert.equal(isAlive(restarted.pid), true)
+  assert.equal(restarted.restartedFrom, runningRecord.runId)
+  assert.equal(readRecord(root, runningRecord.runId).status, 'stopped')
+  const oldPid = restarted.pid
+  runningRecord = restarted
+  const restartedByProject = await restartRun({ root, config, projects: [project], target: 'fixture' })
+  assert.notEqual(restartedByProject.runId, restarted.runId)
+  assert.equal(isAlive(oldPid), false, '重启中的旧实例必须已退出')
+  assert.equal(isAlive(restartedByProject.pid), true, '新实例必须存活')
+  runningRecord = restartedByProject
+  const stoppedRestart = await stopRun(root, { runId: runningRecord.runId, waitMs: 5000 })
+  assert.equal(stoppedRestart[0]?.stopped, true, '重启后的实例应能被正常停止')
 
   // stop --all 的 core 语义：只收 devctl 记录中的实例，并逐项等待退出。
   for (const id of ['all-a', 'all-b']) {

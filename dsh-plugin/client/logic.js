@@ -274,6 +274,69 @@ export function remoteTwin(remoteNames, name) {
     || null
 }
 
+/** 'origin/feature/x' → { remote: 'origin', branch: 'feature/x' }；没有 remote 前缀返回 null */
+export function splitRemoteRef(ref) {
+  const s = String(ref == null ? '' : ref).trim()
+  const i = s.indexOf('/')
+  if (i <= 0 || i === s.length - 1) return null
+  return { remote: s.slice(0, i), branch: s.slice(i + 1) }
+}
+
+/**
+ * 把 git remote URL 转成浏览器可打开的仓库分支地址。
+ * 支持 http(s)/ssh/git 与 scp-like（git@host:owner/repo.git）；本地路径/未知协议返回 null。
+ * 常见托管使用各自路径规则，自建 GitHub 或域名含 gitlab 的自建 GitLab 走对应规则，其余默认 GitHub 风格 /tree/。
+ */
+export function remoteWebUrl(raw, branch) {
+  if (typeof raw !== 'string' || typeof branch !== 'string') return null
+  const text = raw.trim()
+  const br = branch.trim()
+  if (!text || !br || br.startsWith('/') || br.endsWith('/') || br.includes('..')) return null
+  let protocol = 'https:'
+  let hostname = ''
+  let authority = ''
+  let repoPath = ''
+  if (/^[A-Za-z]:[\\/]/.test(text)) return null // Windows 本地路径
+  const scp = /^[^@\s/\\]+@([^:/\s\\]+):(.+)$/.exec(text)
+  if (!text.includes('://') && scp) {
+    hostname = scp[1]
+    authority = scp[1]
+    repoPath = scp[2]
+  } else {
+    let u
+    try { u = new URL(text) } catch { return null }
+    if (!['http:', 'https:', 'ssh:', 'git:'].includes(u.protocol)) return null
+    hostname = u.hostname
+    if (!hostname) return null
+    protocol = u.protocol === 'http:' ? 'http:' : 'https:'
+    authority = (u.protocol === 'http:' || u.protocol === 'https:') ? u.host : u.hostname
+    repoPath = u.pathname
+  }
+  repoPath = repoPath.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '').replace(/\.git$/i, '').replace(/\/+$/g, '')
+  if (!repoPath) return null
+  const encoded = br.split('/').map(encodeURIComponent).join('/')
+  const base = `${protocol}//${authority}/${repoPath}`
+  const h = hostname.toLowerCase()
+  if (h === 'bitbucket.org') return `${base}/src/${encoded}/`
+  if (h === 'gitlab.com' || h.includes('gitlab')) return `${base}/-/tree/${encoded}`
+  return `${base}/tree/${encoded}`
+}
+
+/** 控制台“只看错误”的启发式判定（只处理已加载日志尾部，纯客户端） */
+export const LOG_ERROR_RE = /(?:^|\s)(?:error|fatal|failed|failure|exception|traceback|unhandled)\b|\[ERROR\]|npm ERR!|error TS\d+|✗|✖|TypeError:|ReferenceError:|SyntaxError:/i
+
+export function filterLogLines(lines, query = '', onlyErrors = false) {
+  const list = lines || []
+  const q = String(query == null ? '' : query).trim().toLowerCase()
+  if (!q && !onlyErrors) return list
+  return list.filter((line) => {
+    const s = String(line)
+    if (onlyErrors && !LOG_ERROR_RE.test(s)) return false
+    if (q && !s.toLowerCase().includes(q)) return false
+    return true
+  })
+}
+
 /**
  * unified diff 单行分类：hunk 段头 / 文件头 meta / 新增 / 删除 / 不渲染的 diff 头 / 上下文。
  * state 可选：顺序解析时传入同一个 { inHunk }，避免把 hunk 内以 `+++ ` / `--- ` 开头的
