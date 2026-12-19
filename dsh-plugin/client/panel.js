@@ -62,8 +62,11 @@
           const loadStatus = useCallback(async () => {
             try {
               const d = await api.call('/status')
-              setRunning(d.running || [])
-              setRecent(d.recent || [])
+              const nextRunning = d.running || []
+              const nextRecent = d.recent || []
+              // 轮询多数时候没有状态变化：内容相同就返回原引用，React 直接跳过整棵子树重绘
+              setRunning((prev) => (JSON.stringify(prev) === JSON.stringify(nextRunning) ? prev : nextRunning))
+              setRecent((prev) => (JSON.stringify(prev) === JSON.stringify(nextRecent) ? prev : nextRecent))
             } catch {
               /* 轮询失败不打断界面 */
             }

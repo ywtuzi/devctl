@@ -22,7 +22,7 @@ for (const name of [
   'isPortFree', 'findFreePort',
   'diagnosePort', 'portOwners', 'parseNetstatOwners', 'parseLsofOwners', 'parseSsOwners',
   'readBranchFast', 'gitStatusDetail', 'gitBranches', 'gitNumstat', 'gitLog',
-  'gitSnapshot', 'gitDiffFile', 'gitDiffUntracked', 'gitCommandPreview', 'GIT_OP_SPECS',
+  'gitSnapshot', 'gitLocalSnapshot', 'gitDiffFile', 'gitDiffUntracked', 'gitCommandPreview', 'GIT_OP_SPECS',
   'gitCreateBranch',
   'gitSetUpstream',
   'isSafeRunId', 'isSafeProjectId', 'isSafeBranch', 'normalizeRepoPath',

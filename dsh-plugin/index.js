@@ -285,6 +285,11 @@ export function apply(ctx, config) {
 
   const gitDetailCache = new Map()
   const gitLogCache = new Map()
+  // 同 key 在途请求合并：并发的打开 / 展开只跑一次 git；动作后的旧结果不能回填缓存
+  const gitDetailInFlight = new Map()
+  const gitLogInFlight = new Map()
+  let gitCacheGen = 0
+  let gitLocalGen = 0
 
   const gitDetailGet = (key) => {
     const hit = gitDetailCache.get(key)
@@ -293,10 +298,10 @@ export function apply(ctx, config) {
       gitDetailCache.delete(key)
       return null
     }
-    return hit.value
+    return hit
   }
   const gitDetailSet = (key, value) => {
-    gitDetailCache.set(key, { at: Date.now(), value })
+    gitDetailCache.set(key, { at: Date.now(), value, localStale: false, refsStale: false })
     while (gitDetailCache.size > GIT_DETAIL_CACHE_MAX) {
       gitDetailCache.delete(gitDetailCache.keys().next().value)
     }
@@ -320,6 +325,32 @@ export function apply(ctx, config) {
   const invalidateGit = () => {
     gitDetailCache.clear()
     gitLogCache.clear()
+    gitDetailInFlight.clear()
+    gitLogInFlight.clear()
+    gitCacheGen++
+    gitLocalGen++
+  }
+  // stage/unstage 只影响 status/numstat：保留 branches 让下一次详情做本地局部刷新，不重跑 for-each-ref
+  const clearGitDetailFlights = (key) => {
+    for (const k of [...gitDetailInFlight.keys()]) {
+      if (k === key || k.startsWith(`${key}|`)) gitDetailInFlight.delete(k)
+    }
+  }
+  const markGitDetailLocalStale = (key) => {
+    const hit = gitDetailCache.get(key)
+    if (hit) hit.localStale = true
+    gitLocalGen++
+    clearGitDetailFlights(key)
+  }
+  // fetch 只影响远端引用 / upstream 进度（status、branches），不影响 numstat：保留快照只重算 refs 相关部分
+  const invalidateGitRefs = () => {
+    gitLogCache.clear()
+    gitLogInFlight.clear()
+    gitCacheGen++
+    gitLocalGen++
+    // 同一仓库可能对应多个子目录项目；fetch 改变了共享的远端引用，所有详情都标 refs 过期
+    for (const hit of gitDetailCache.values()) hit.refsStale = true
+    gitDetailInFlight.clear()
   }
 
   // 家园清理节流：放在 apply 作用域（原来在 handler 里，每次请求都重置，等于每 3 秒全量扫一遍）
@@ -684,16 +715,59 @@ export function apply(ctx, config) {
         if (!project) return send(res, 404, { error: `项目不存在: ${id}` })
 
         const key = `${root}|${id}`
-        let value = gitDetailGet(key)
-        if (!value) {
-          // status / branches / numstat 三次 spawn 并行：墙钟 ≈ 最慢的那条
-          try {
-            const snap = await api.gitSnapshot(project.absPath)
-            value = { absPath: project.absPath, status: snap.status, branches: snap.branches, numstat: snap.numstat }
-            gitDetailSet(key, value)
-          } catch (e) {
-            return send(res, 500, { error: String((e && e.message) || e) })
-          }
+        const fresh = url.searchParams.get('fresh') === '1'
+        const parts = url.searchParams.get('parts') || ''
+        const localOnly = parts === 'local'
+        const refsOnly = parts === 'refs'
+        const cached = fresh ? null : gitDetailGet(key)
+        const localStale = Boolean(cached && cached.localStale)
+        const refsStale = Boolean(cached && cached.refsStale)
+        if (cached && !localOnly && !refsOnly && !localStale && !refsStale) {
+          return send(res, 200, { id, ...cached.value })
+        }
+        // local = status+numstat，复用 branches；refs = status+branches，复用 numstat；
+        // 两处都过期 / 强制 fresh / 无缓存时才跑完整 gitSnapshot。
+        let mode = 'full'
+        if (cached) {
+          if (localOnly) mode = refsStale ? 'full' : 'local'
+          else if (refsOnly) mode = localStale ? 'full' : 'refs'
+          else if (localStale && refsStale) mode = 'full'
+          else if (localStale) mode = 'local'
+          else if (refsStale) mode = 'refs'
+        }
+        let value
+        const flightKey = `${key}|${mode}`
+        let task = gitDetailInFlight.get(flightKey)
+        if (!task) {
+          const gen = gitCacheGen
+          const localGen = gitLocalGen
+          task = (async () => {
+            let value
+            if (mode === 'local') {
+              const local = await api.gitLocalSnapshot(project.absPath)
+              value = {
+                absPath: project.absPath,
+                status: local.status,
+                branches: cached.value.branches,
+                numstat: local.numstat,
+              }
+            } else if (mode === 'refs') {
+              const [status, branches] = await Promise.all([api.gitStatusDetail(project.absPath), api.gitBranches(project.absPath)])
+              value = { absPath: project.absPath, status, branches, numstat: cached.value.numstat }
+            } else {
+              const snap = await api.gitSnapshot(project.absPath)
+              value = { absPath: project.absPath, status: snap.status, branches: snap.branches, numstat: snap.numstat }
+            }
+            if (gitCacheGen === gen && gitLocalGen === localGen) gitDetailSet(key, value)
+            return value
+          })()
+          gitDetailInFlight.set(flightKey, task)
+          task.finally(() => { if (gitDetailInFlight.get(flightKey) === task) gitDetailInFlight.delete(flightKey) }).catch(() => {})
+        }
+        try {
+          value = await task
+        } catch (e) {
+          return send(res, 500, { error: String((e && e.message) || e) })
         }
         return send(res, 200, { id, ...value })
       }
@@ -730,19 +804,33 @@ export function apply(ctx, config) {
         const key = `${root}|${id}|${branch}|${n}`
         const hit = gitLogGet(key)
         if (hit) return send(res, 200, hit)
-
-        const { projects } = await getScan(root, api)
-        const project = projects.find((p) => p.id === id)
-        if (!project) return send(res, 404, { error: `项目不存在: ${id}` })
+        const flightKey = `log|${key}`
+        let task = gitLogInFlight.get(flightKey)
+        if (!task) {
+          const gen = gitCacheGen
+          task = (async () => {
+            const { projects } = await getScan(root, api)
+            const project = projects.find((p) => p.id === id)
+            if (!project) return { notFound: true }
+            const r = await api.gitLog(project.absPath, branch, n)
+            if (!r.ok) return { ok: false, error: r.error }
+            const value = { id, branch, commits: r.commits }
+            if (gitCacheGen === gen) gitLogSet(key, value)
+            return { ok: true, value }
+          })().finally(() => {
+            if (gitLogInFlight.get(flightKey) === task) gitLogInFlight.delete(flightKey)
+          })
+          gitLogInFlight.set(flightKey, task)
+        }
+        let out
         try {
-          const r = await api.gitLog(project.absPath, branch, n)
-          if (!r.ok) return send(res, 500, { error: r.error })
-          const value = { id, branch, commits: r.commits }
-          gitLogSet(key, value)
-          return send(res, 200, value)
+          out = await task
         } catch (e) {
           return send(res, 500, { error: String((e && e.message) || e) })
         }
+        if (out.notFound) return send(res, 404, { error: `项目不存在: ${id}` })
+        if (!out.ok) return send(res, 500, { error: out.error })
+        return send(res, 200, out.value)
       }
 
       if (action === 'git-diff' && method === 'GET') {
@@ -840,7 +928,8 @@ export function apply(ctx, config) {
             op === 'stage'
               ? await api.gitStage(project.absPath, paths)
               : await api.gitUnstage(project.absPath, paths)
-          invalidateGit()
+          // 只标 status/numstat 过期并保留 branches；下一次 git-detail 局部刷新，不重跑 for-each-ref
+          markGitDetailLocalStale(`${root}|${id}`)
           if (!r.ok) return send(res, 200, { ok: false, error: r.err || `${op} 失败` })
           return send(res, 200, { ok: true, staged: paths.length })
         }
@@ -854,7 +943,8 @@ export function apply(ctx, config) {
         if (spec.force && body.force === true) args.push('--force')
         args.push('--json')
         const data = await runCli(cli, root, args, 300000)
-        invalidateGit()
+        if (op === 'fetch') invalidateGitRefs()
+        else invalidateGit()
         invalidateScan()
         return send(res, 200, data)
       }

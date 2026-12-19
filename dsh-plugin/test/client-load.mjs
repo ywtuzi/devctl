@@ -117,7 +117,9 @@ const routes = {
   '/git-log': {},
 }
 const routeCalls = {}
+const fetchUrls = []
 const fetch = async (url) => {
+  fetchUrls.push(String(url))
   const path = String(url).replace(/^\/devctl-api/, '').split(/[?#]/)[0]
   routeCalls[path] = (routeCalls[path] || 0) + 1
   const body = path in routes ? routes[path] : {}
@@ -258,6 +260,7 @@ const hiddenList = findBy(v, (n) => n.type === 'div' && n.props && n.props.style
   && findBy({ type: 'div', props: {}, children: n.children }, (m) => m.type === 'input' && m.props.placeholder === '搜索项目…'))
 assert.ok(hiddenList, 'git 视图下 ProjectList 应保持挂载（display:none）')
 assert.ok(!findBy(v, (n) => n.props && n.props.className === 'devctl-skel'), '详情回来后骨架消失')
+assert.equal(routeCalls['/git-action'] || 0, 1, '首次打开只自动 fetch 一次；后续渲染不重复 fetch')
 // 7.5) 提交记录展开：点分支行 → 提交列表 → 点提交行不得顺带收起分支
 // 回归：记录区曾直接嵌在分支行里且没有止住冒泡，点提交的那一拍同时冒到分支行的
 // 「展开/收起提交记录」，分支被收起；再点一次分支才看到提交已展开。
@@ -410,15 +413,32 @@ routes['/git-detail'] = {
 }
 const reloadBtn = findBy(v, (n) => n.type === 'button' && n.props.title === '刷新')
 assert.ok(reloadBtn, 'git 面板要有刷新按钮')
+const beforeReloadActionCalls = routeCalls['/git-action'] || 0
+const beforeReloadUrlCount = fetchUrls.length
 click(reloadBtn)
 v = renderPanel()
+assert.ok(textOf(v).includes('刷新本地状态中…'), '手动刷新只显示本地刷新状态')
 cleanup = await flushEffects()
 cleanup()
 v = renderPanel()
 assert.ok(textOf(v).includes('feature/new'), '刷新后显示无 upstream 的新分支')
+assert.equal(routeCalls['/git-action'] || 0, beforeReloadActionCalls, '手动刷新不得隐式发起联网 fetch')
+assert.ok(fetchUrls.slice(beforeReloadUrlCount).some((u) => u.includes('/git-detail') && u.includes('fresh=1')), '手动刷新用 fresh=1 绕过服务端 30s 缓存')
 const publishBtn = findBy(v, (n) => n.type === 'button' && textOf(n).includes('发布分支'))
 assert.ok(publishBtn, '无 upstream 时推送按钮应显示为发布分支')
 assert.equal(publishBtn.props.disabled, false, '无 upstream 的本地分支应能直接发布（不能因 ahead=0 被禁用）')
+
+// 7.9) 暂存成功后只做局部刷新：/git-detail?parts=local（服务端复用 branches，不再跑 for-each-ref）
+routes['/git-action'] = { ok: true, staged: 1 }
+const beforeStagedUrlCount = fetchUrls.length
+const stageBtn = findBy(v, (n) => n.type === 'button' && String(n.props.title || '').startsWith('加入待提交区'))
+assert.ok(stageBtn, '变更文件行要有暂存按钮')
+click(stageBtn)
+v = renderPanel()
+cleanup = await flushEffects()
+cleanup()
+v = renderPanel()
+assert.ok(fetchUrls.slice(beforeStagedUrlCount).some((u) => u.includes('/git-detail') && u.includes('parts=local')), '暂存后走 parts=local 局部刷新')
 
 // Esc 逐层退出：无抽屉时退回列表
 clickless = findBy(v, (n) => n.type === 'div' && typeof n.props.onKeyDown === 'function')
@@ -444,6 +464,7 @@ cleanup = await flushEffects()
 cleanup()
 v = renderPanel()
 assert.ok(textOf(v).includes('PID 4242'), '控制台状态卡要渲染进程信息')
+assert.ok(textOf(v).includes('已运行'), '控制台仍显示已运行时长（由独立小组件计时）')
 assert.ok(textOf(v).includes('(还没有输出)'), '日志为空时给空提示')
 click(buttonByText(v, '项目列表'))
 v = renderPanel()

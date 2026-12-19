@@ -122,6 +122,7 @@ export {
   gitBranches,
   gitLog,
   gitSnapshot,
+  gitLocalSnapshot,
   gitDiffFile,
   gitDiffUntracked,
   gitCommitFiles,

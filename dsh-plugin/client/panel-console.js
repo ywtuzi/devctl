@@ -1,3 +1,13 @@
+        // 已运行时长单独计时：每秒只重绘这个小 span，不带动整段日志重新 split / 渲染 1500 行。
+        function ConsoleUptime({ startedAt, isVisible }) {
+          const [, setTick] = useState(0)
+          useEffect(() => {
+            const timer = setInterval(() => { if (isVisible()) setTick((x) => x + 1) }, 1000)
+            return () => clearInterval(timer)
+          }, [])
+          return h('span', { style: { marginLeft: 8 } }, `${t('uptime')} ${elapsedOf(startedAt)}`)
+        }
+
         // 控制台：单个实例的实时日志（首拉 300 行 + 1.2s 增量 tail，webpack.Progress 心跳行入口即丢只计数）、
         // 进程状态与停止 / 打开链接 / 清屏 / 跟随；日志与跟随状态都是本地状态，关掉即丢
         function Console({ runId, running, recent, idx, busy, isVisible, api, onStop, onBack }) {
@@ -5,8 +15,8 @@
           const [con, setCon] = useState(() => ({ runId, text: '', offset: null, ready: false, autoScroll: true }))
           const conBodyRef = useRef(null)
           const conStateRef = useRef(con)
-          // 已运行时长每秒刷新（只重绘本视图）
-          const [, setTick] = useState(0)
+          // 缓存上一次日志文本对应的渲染结果：非日志变化（busy/状态/父级重绘）不再 split 300KB
+          const textViewRef = useRef({ text: null, shownText: '' })
           useEffect(() => { conStateRef.current = con }, [con])
 
           // 首拉最近 300 行
@@ -50,7 +60,10 @@
                     }
                   }
                   const text = add ? c.text + add : c.text
-                  return { ...c, text: text.length > 300000 ? text.slice(-300000) : text, offset: d.offset, progCount }
+                  const nextText = text.length > 300000 ? text.slice(-300000) : text
+                  // 没有新增内容且 offset / 进度计数都没变：返回原对象，避免无意义的整块控制台重渲染
+                  if (!add && nextText === c.text && d.offset === c.offset && progCount === c.progCount) return c
+                  return { ...c, text: nextText, offset: d.offset, progCount }
                 })
               } catch {
                 /* 单次失败继续下一次 */
@@ -59,12 +72,6 @@
             return () => { stopped = true; clearInterval(timer) }
             // eslint-disable-next-line react-hooks/exhaustive-deps
           }, [runId])
-
-          useEffect(() => {
-            const timer = setInterval(() => { if (isVisible()) setTick((x) => x + 1) }, 1000)
-            return () => clearInterval(timer)
-            // eslint-disable-next-line react-hooks/exhaustive-deps
-          }, [])
 
           // 跟随底部
           useEffect(() => {
@@ -78,11 +85,16 @@
           const progressCount = con.progCount || 0
           // <pre> 里塞几十万字符会拖垮 re-render，只渲染尾部 1500 行
           const MAX_RENDER_LINES = 1500
-          const shownLines = con.text.split('\n')
-          const shownText =
-            shownLines.length > MAX_RENDER_LINES
+          let shownText
+          if (textViewRef.current.text === con.text) {
+            shownText = textViewRef.current.shownText
+          } else {
+            const shownLines = con.text.split('\n')
+            shownText = shownLines.length > MAX_RENDER_LINES
               ? tf('consoleOmitted', { n: shownLines.length - MAX_RENDER_LINES }) + shownLines.slice(-MAX_RENDER_LINES).join('\n')
               : con.text
+            textViewRef.current = { text: con.text, shownText }
+          }
           const kindLabel = rec && (idx.runningByProject[rec.projectId] || idx.buildingByProject[rec.projectId])
             ? (idx.runningByProject[rec.projectId] ? t('running') : t('building'))
             : rec ? (rec.status === 'success' ? t('done') : rec.status) : ''
@@ -98,7 +110,7 @@
                 h('span', { style: isRun ? styles.dot : styles.dotIdle }),
                 kindLabel,
                 rec ? h('span', { style: { marginLeft: 8 } }, `${t('pid')} ${rec.pid ?? '-'}`) : null,
-                rec && isRun ? h('span', { style: { marginLeft: 8 } }, `${t('uptime')} ${elapsedOf(rec.startedAt)}`) : null,
+                rec && isRun ? h(ConsoleUptime, { startedAt: rec.startedAt, isVisible }) : null,
                 rec && !isRun && rec.exitCode != null ? h('span', { style: { marginLeft: 8 } }, `${t('exited')} · exit ${rec.exitCode}`) : null),
               h('div', { style: styles.meta },
                 [rec && rec.url ? rec.url : null, rec && rec.nodeVersion ? `node ${rec.nodeVersion}` : null,

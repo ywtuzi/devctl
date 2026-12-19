@@ -22,6 +22,21 @@
   核心/CLI 新增 `gitSetUpstream` / `devctl git upstream <项目> <本地分支> <远端分支>`。
 - **变更文件过滤**：变更文件超过 8 个时提供文件名过滤框，纯客户端过滤已加载的 ≤300 条清单，不新增请求。
 
+### Changed（性能）
+
+- **Git 面板打开链路减负**：自动 `fetch` 按仓库（absPath）节流 5 分钟（失败也计时，避免离线反复重试拖慢打开）；
+  有本地缓存时先展示快照，节流命中不再重复跑「详情 → fetch → 详情」；手动 `⟳` 只用 `fresh=1` 刷新本地详情，
+  不再隐式联网；手动 fetch 按钮仍随时可用。fetch 后的刷新也只重算 status+branches（`parts=refs`）并复用 numstat，
+  不再为远端引用变化重复跑两次 `git diff --numstat`。
+- **局部刷新 + single-flight**：新增核心 `gitLocalSnapshot`（status+numstat，不含 branches）并经 `src/api.js` 导出；
+  `/git-detail` 支持 `parts=local`（复用 TTL 内的 branches，只重算 status+numstat）、`parts=refs`（只重算 status+branches）
+  与 `fresh=1`（绕过 30s 缓存）；stage/unstage 只把本地状态标 stale 并保留 branches 缓存，fetch 只清 git-log 缓存并把 refs 标 stale，
+  不再清空全部 git 缓存；
+  `/git-detail`、`/git-log` 的同 key 并发请求合并为一次 git 调用，并用 generation 防止动作前的旧结果回填缓存。
+- **减少客户端无效重绘**：`/status` 每 3 秒轮询结果与上次相同时返回原数组引用，不触发整棵 Panel 子树重算；
+  控制台已运行时长拆到独立 `ConsoleUptime`（每秒只重绘小 span），日志尾部文本按 `con.text` 缓存（不再在计时 tick /
+  父级重绘时重新 `split` 300KB）；增量 tail 无新内容且 offset/进度计数未变时返回原 state，不触发无意义重渲染。
+
 ### Fixed
 
 - **monorepo 子目录项目路径口径统一**：`gitStatusDetail` 限定 `-- .`（项目外改动不再混入，也不再有 `../../` 路径）；

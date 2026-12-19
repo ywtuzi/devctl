@@ -7,6 +7,7 @@ import { join } from 'node:path'
 import {
   untrackedNumstat,
   gitSnapshot,
+  gitLocalSnapshot,
   isSafeSha,
   gitCommitFiles,
   gitShowFile,
@@ -149,6 +150,8 @@ try {
   ok('空文件 0 行', uns['newdir/empty.txt']?.add === 0)
   const snap = await gitSnapshot(a)
   ok('gitSnapshot 把未跟踪行数并进 numstat.worktree', snap.numstat.worktree['newdir/one.txt']?.add === 3)
+  const localSnap = await gitLocalSnapshot(a)
+  ok('gitLocalSnapshot 同样合并未跟踪行数且无需 branches', localSnap.status.ok && localSnap.numstat.worktree['newdir/deep/two.txt']?.add === 2)
   shIn(a, 'clean', '-fdq')
 
   // 提交内文件清单 + 单文件在该提交的 diff（提交记录展开 → 点文件）

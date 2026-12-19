@@ -702,18 +702,30 @@ export async function gitDiffUntracked(absPath, path) {
 /* ------------------------------ 快照与操作表 ------------------------------ */
 
 /**
- * 单仓 git 面板快照：三条命令并行，墙钟 ≈ 最慢的那条；未跟踪文件行数用 fs 补齐。
- * 返回 { absPath, status, branches, numstat }。
+ * 本地快照：status + numstat（含未跟踪文件行数），不跑 for-each-ref 分支列表。
+ * 暂存/取消暂存只改变工作区与暂存区，可用它复用已有 branches 做局部刷新，少启动 git 进程。
  */
-export async function gitSnapshot(absPath) {
-  const [status, branches, numstat] = await Promise.all([
+export async function gitLocalSnapshot(absPath) {
+  const [status, numstat] = await Promise.all([
     gitStatusDetail(absPath),
-    gitBranches(absPath),
     gitNumstat(absPath),
   ])
   if (numstat.ok && status.ok && status.files) {
     numstat.worktree = { ...numstat.worktree, ...untrackedNumstat(absPath, status.files) }
   }
+  return { status, numstat }
+}
+
+/**
+ * 单仓 git 面板快照：status+branches+numstat 并行，墙钟 ≈ 最慢的那条；未跟踪文件行数用 fs 补齐。
+ * 返回 { absPath, status, branches, numstat }。
+ */
+export async function gitSnapshot(absPath) {
+  const [local, branches] = await Promise.all([
+    gitLocalSnapshot(absPath),
+    gitBranches(absPath),
+  ])
+  const { status, numstat } = local
   return { absPath, status, branches, numstat }
 }
 

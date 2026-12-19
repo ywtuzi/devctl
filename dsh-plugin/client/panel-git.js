@@ -51,6 +51,18 @@
           return null
         }
 
+        // 自动 fetch 节流（按仓库绝对路径，最多记 100 个）。切回面板/重开时不必每次都联网 + 重跑快照；
+        // 手动 fetch 按钮仍然随时可用，手动刷新 ⟳ 只刷新本地详情。
+        const GIT_AUTO_FETCH_TTL_MS = 5 * 60 * 1000
+        const lastGitAutoFetchAt = new Map()
+        const gitAutoFetchRecent = (key) => Date.now() - (lastGitAutoFetchAt.get(key) || 0) < GIT_AUTO_FETCH_TTL_MS
+        const markGitAutoFetch = (key) => {
+          if (!key) return
+          lastGitAutoFetchAt.delete(key)
+          lastGitAutoFetchAt.set(key, Date.now())
+          while (lastGitAutoFetchAt.size > 100) lastGitAutoFetchAt.delete(lastGitAutoFetchAt.keys().next().value)
+        }
+
         // 长操作计时：只在本组件内每秒 tick，父面板不因计时重绘；卸载即清定时器。
         // 只在 fetch/pull/push/commit 等显式写操作执行期间存在，不新增请求也不轮询服务端。
         function GitOpIndicator({ op, startedAt }) {
@@ -74,8 +86,8 @@
             // 有缓存先用上次快照占位（fetching 让头部显示"同步中"）；首次打开走完整 loading 路径
             const cached = mem.get(id)
             return cached
-              ? { id, loading: false, data: cached, error: null, fetching: true }
-              : { id, loading: true, data: null, error: null }
+              ? { id, loading: false, data: cached, error: null, fetching: false, refreshing: true }
+              : { id, loading: true, data: null, error: null, fetching: false, refreshing: false }
           })
           const [gitConfirm, setGitConfirm] = useState(null)
           // commit 起草层：{ id, msg } —— 提交信息必须用户显式输入，面板不做任何自动提交
@@ -90,52 +102,60 @@
           const [seq, setSeq] = useState(0)
 
           // 静默刷新 git 详情：只替换 data，不进 loading、不重置搜索/展开/多选。
-          // 暂存、merge、pull 这类操作后用它——整页重挂会造成高度突变和闪烁
-          const refreshGitDetail = async (pid) => {
+          // opts.fresh 绕过服务端 30s 缓存（手动 ⟳）；opts.local 只刷 status+numstat（暂存/取消暂存后）。
+          const refreshGitDetail = async (pid, opts = {}) => {
             try {
-              const d = await call(`/git-detail?id=${encodeURIComponent(pid)}`)
+              const q = `id=${encodeURIComponent(pid)}${opts.fresh ? '&fresh=1' : ''}${opts.local ? '&parts=local' : ''}`
+              const d = await call(`/git-detail?${q}`)
               mem.set(pid, d)
-              setGitPanel((g) => (g && g.id === pid ? { ...g, data: d, error: null } : g))
+              setGitPanel((g) => (g && g.id === pid ? { ...g, loading: false, data: d, error: null } : g))
               if (d && d.status && d.status.ok) onKnown((k) => ({ ...k, [pid]: d.status }))
-            } catch {
+              return d
+            } catch (e) {
+              if (opts.reportError) {
+                setGitPanel((g) => (g && g.id === pid
+                  ? { ...g, loading: false, refreshing: false, fetching: false, error: errorSummary(e && e.message, 600) }
+                  : g))
+              }
               /* 静默刷新失败保留旧数据 */
+              return null
             }
           }
 
-          // 拉详情 + 后台 fetch：进入面板默认 fetch 一次刷新远端引用，让 ↑↓/gone 徽标准确
-          //（不阻塞面板打开——本地事实先展示；失败静默，不打扰离线场景）
+          // 打开面板：先展示本地详情；自动 fetch 按仓库节流 5 分钟（失败也计时，避免离线反复重试拖慢打开）
           const fetchDetail = async (pid) => {
+            const d = await refreshGitDetail(pid, { reportError: true })
+            if (!d || !d.status || !d.status.ok) {
+              setGitPanel((g) => (g && g.id === pid ? { ...g, loading: false, refreshing: false, fetching: false } : g))
+              return
+            }
+            const throttleKey = d.absPath || pid
+            if (gitAutoFetchRecent(throttleKey)) {
+              setGitPanel((g) => (g && g.id === pid ? { ...g, fetching: false, refreshing: false } : g))
+              return
+            }
+            markGitAutoFetch(throttleKey)
+            setGitPanel((g) => (g && g.id === pid ? { ...g, fetching: true, refreshing: false } : g))
             try {
-              const d = await call(`/git-detail?id=${encodeURIComponent(pid)}`)
-              mem.set(pid, d)
-              setGitPanel((g) => (g && g.id === pid ? { ...g, loading: false, data: d } : g))
-              if (d && d.status && d.status.ok) onKnown((k) => ({ ...k, [pid]: d.status }))
-              if (d && d.status && d.status.ok) {
-                setGitPanel((g) => (g && g.id === pid ? { ...g, fetching: true } : g))
-                try {
-                  const r = await post('/git-action', { id: pid, op: 'fetch' })
-                  if (!r || r.ok === false) {
-                    throw new Error(errorSummary((r && (r.error || r.out)) || t('git.unknownReason'), 240))
-                  }
-                  const del = r && Array.isArray(r.deleted) && r.deleted.length
-                    ? tf('git.prunedInfo', { list: r.deleted.slice(0, 3).join(', '), more: r.deleted.length > 3 ? tf('git.andMore', { n: r.deleted.length }) : '' })
-                    : ''
-                  await refreshGitDetail(pid)
-                  setGitPanel((g) => (g && g.id === pid ? { ...g, fetching: false, info: del || g.info } : g))
-                } catch (e) {
-                  // 自动刷新远端失败不打扰操作，但必须让用户知道当前显示的是本地状态
-                  setGitPanel((g) => (g && g.id === pid
-                    ? { ...g, fetching: false, info: tf('git.autoFetchFail', { reason: errorSummary((e && e.message) || t('git.unknownReason'), 240) }) }
-                    : g))
-                }
+              const r = await post('/git-action', { id: pid, op: 'fetch' })
+              if (!r || r.ok === false) {
+                throw new Error(errorSummary((r && (r.error || r.out)) || t('git.unknownReason'), 240))
               }
+              const del = r && Array.isArray(r.deleted) && r.deleted.length
+                ? tf('git.prunedInfo', { list: r.deleted.slice(0, 3).join(', '), more: r.deleted.length > 3 ? tf('git.andMore', { n: r.deleted.length }) : '' })
+                : ''
+              await refreshGitDetail(pid)
+              setGitPanel((g) => (g && g.id === pid ? { ...g, fetching: false, info: del || g.info } : g))
             } catch (e) {
-              setGitPanel((g) => (g && g.id === pid ? { ...g, loading: false, error: e.message } : g))
+              // 自动刷新远端失败不打扰操作，但必须让用户知道当前显示的是本地状态
+              setGitPanel((g) => (g && g.id === pid
+                ? { ...g, fetching: false, info: tf('git.autoFetchFail', { reason: errorSummary((e && e.message) || t('git.unknownReason'), 240) }) }
+                : g))
             }
           }
           useEffect(() => { fetchDetail(id) }, [id]) // eslint-disable-line react-hooks/exhaustive-deps
 
-          // ⟳：整页重挂（清抽屉与子视图状态）后重新拉详情
+          // ⟳：整页重挂（清抽屉与子视图状态）后只刷新本地详情，不再隐式发起联网 fetch
           const reload = () => {
             setSeq((s) => s + 1)
             setGitConfirm(null)
@@ -143,10 +163,12 @@
             setGitBranchDraft(null)
             setGitDiff(null)
             const cached = mem.get(id)
-            setGitPanel(cached
-              ? { id, loading: false, data: cached, error: null, fetching: true }
-              : { id, loading: true, data: null, error: null })
-            fetchDetail(id)
+            setGitPanel((g) => (g && g.id === id
+              ? { ...g, loading: !cached && !g.data, data: cached || g.data || null, error: null, fetching: false, refreshing: true }
+              : g))
+            refreshGitDetail(id, { fresh: true, reportError: true }).finally(() => {
+              setGitPanel((g) => (g && g.id === id ? { ...g, loading: false, refreshing: false } : g))
+            })
           }
 
           // git 写操作：先预演拿命令，弹确认卡（与 run/build 同款交互）。
@@ -209,6 +231,7 @@
               const del = cur.op === 'fetch' && Array.isArray(r.deleted) && r.deleted.length
                 ? tf('git.prunedDone', { n: r.deleted.length, list: r.deleted.slice(0, 3).join(', '), more: r.deleted.length > 3 ? tf('git.andMore', { n: r.deleted.length }) : '' })
                 : ''
+              if (cur.op === 'fetch') markGitAutoFetch((mem.get(cur.id) && mem.get(cur.id).absPath) || cur.id)
               if ((cur.op === 'commit' || cur.op === 'commit-all') && cur.msg) {
                 clearGitCommitDraft(cur.id)
                 rememberCommitMessage(cur.msg)
@@ -260,7 +283,7 @@
               }
               setGitPanel((g) => (g ? { ...g, cmdBusy: null } : g))
               // 静默刷新：只替换 data，不重挂面板（高度不突变、不闪烁）
-              await refreshGitDetail(id)
+              await refreshGitDetail(id, { local: true })
             } catch (e) {
               const text = tf('git.opFail', { op, reason: errorSummary(e && e.message, 600) })
               notify({ error: text })
@@ -347,7 +370,7 @@
                            ? `${changedN} ${t('git.files')}${breakdown ? `（${breakdown}）` : ''}`
                            : t('git.clean')
                          : null,
-                       gitPanel.fetching ? t('git.syncing') : null].filter(Boolean).join(' · '))),
+                       gitPanel.fetching ? t('git.syncing') : gitPanel.refreshing ? t('git.refreshing') : null].filter(Boolean).join(' · '))),
                   // 同步操作：pull 高亮（behind>0）、待提交区有内容 commit 高亮、ahead>0 push 高亮；
                   // fetch 移到「远端分支」区头右侧（语义更贴近）
                   h('div', { style: { display: 'flex', gap: 4, flexWrap: 'wrap', justifyContent: 'flex-end' } },
