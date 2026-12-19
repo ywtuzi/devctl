@@ -23,6 +23,8 @@ for (const name of [
   'diagnosePort', 'portOwners', 'parseNetstatOwners', 'parseLsofOwners', 'parseSsOwners',
   'readBranchFast', 'gitStatusDetail', 'gitBranches', 'gitNumstat', 'gitLog',
   'gitSnapshot', 'gitDiffFile', 'gitDiffUntracked', 'gitCommandPreview', 'GIT_OP_SPECS',
+  'gitCreateBranch',
+  'gitSetUpstream',
   'isSafeRunId', 'isSafeProjectId', 'isSafeBranch', 'normalizeRepoPath',
   'validateConfig', 'platformInfo', 'executableName', 'defaultMavenEncoding',
   'nodeExecutablePath', 'nodeBinDir', 'npmCliPath', 'nodeVersionRoots',
@@ -98,9 +100,17 @@ assert.equal(api.selectTask({ id: 'z', tasks: {} }, { kind: 'run' }), null)
 //    历史上这里两侧各写一份，导致「放弃合并」按钮 100% 失败）
 assert.equal(api.GIT_OP_SPECS['merge-abort'].sub, 'abort')
 assert.equal(api.GIT_OP_SPECS.switch.sub, 'switch')
+assert.equal(api.GIT_OP_SPECS.create.sub, 'create')
+assert.equal(api.GIT_OP_SPECS.create.branch, true)
+assert.equal(api.GIT_OP_SPECS['commit-all'].sub, 'commit')
+assert.equal(api.GIT_OP_SPECS['commit-all'].all, true)
+assert.equal(api.GIT_OP_SPECS.upstream.upstream, true)
 assert.equal(api.GIT_OP_SPECS.commit.msg, true)
 assert.equal(api.GIT_OP_SPECS.delete.force, true)
 assert.equal(api.gitCommandPreview['merge-abort'](), 'git merge --abort')
+assert.equal(api.gitCommandPreview.create('feature/x'), 'git switch -c feature/x')
+assert.equal(api.gitCommandPreview.commit('msg', true), 'git add -A -- . && git commit -m "msg"')
+assert.equal(api.gitCommandPreview.upstream('main', 'origin/main'), 'git branch --set-upstream-to=origin/main main')
 
 // 6) 运行态读接口（临时工作区）
 const root = makeTmp('devctl-api-')

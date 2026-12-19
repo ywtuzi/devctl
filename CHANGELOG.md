@@ -5,7 +5,36 @@
 
 ## 未发布（feature/git-panel-fixes）
 
+### Added
+
+- **轻量新建分支 / 首次发布**：面板分支区新增「新建分支」输入抽屉 → 预演确认 `git switch -c` → 与其它写操作同一条 CLI 路径；
+  核心/CLI 新增 `gitCreateBranch` / `devctl git create <项目> <分支>`。本地分支尚无 upstream 时推送按钮不再因 `ahead=0` 被禁用，
+  显示为「发布分支」，沿用核心 `git push -u origin <当前分支>` 兜底。
+- **提交加速（零额外 git / 网络请求）**：提交抽屉列出将提交文件（最多渲染 100 行 + 计数）；已暂存与未暂存并存时提供
+  「全部暂存并提交」切换（`commit-all` → CLI `git commit --all`，仍走预演确认）；提交草稿按项目写入 localStorage（最多 30 个），
+  最近 5 条提交信息可点选复用；只有提交成功才清草稿。monorepo 子目录项目的 `--all` 用 `git add -A -- .` 限定在项目内，
+  不会把仓库根的改动一起带入。
+- **长操作可见**：执行 fetch/pull/push/commit/create/upstream 等写操作时显示操作名与已耗时；计时器只在操作进行时存在并随卸载清理，
+  只让独立小组件每秒重绘，不带动整块面板，也不新增任何请求或轮询。
+- **diff 行号 + 单次解析**：diff 抽屉显示旧/新行号；行分类结果同时用于渲染、增删计数与行号，避免重复遍历。
+- **提交历史按需加载更多**：分支提交记录只在点击「加载更多」时按 20 → 50 → 100 档位请求，不预取，继续受现有 5 分钟缓存与 200 条缓存上限约束。
+- **一键关联远端分支**：本地分支未设 upstream 且远端有同名分支时，悬浮提供「关联远端」→ 预演确认 `git branch --set-upstream-to=...`；
+  核心/CLI 新增 `gitSetUpstream` / `devctl git upstream <项目> <本地分支> <远端分支>`。
+- **变更文件过滤**：变更文件超过 8 个时提供文件名过滤框，纯客户端过滤已加载的 ≤300 条清单，不新增请求。
+
 ### Fixed
+
+- **monorepo 子目录项目路径口径统一**：`gitStatusDetail` 限定 `-- .`（项目外改动不再混入，也不再有 `../../` 路径）；
+  `gitNumstat` / `gitCommitFiles` / `gitShowFile` 用 `--relative`，行数统计能命中、提交内文件清单只列项目内、点击提交文件能正常看到 diff。
+- **变更文件数按路径去重**：`MM` / 冲突双侧条目不再把同一个文件算两次；文件分类明细补齐 rename/copy/conflict；
+  未解决冲突时提交按钮禁用并说明原因，不会把冲突条目算成可提交文件。
+- **diff 行分类改为带 hunk 状态的顺序解析**：hunk 内以 `+++ ` / `--- ` 开头的增删行不再被误认成文件头或吞掉行数。
+- **非当前分支更新按真实 upstream 快进**：不再假设远端分支与本地同名，改用 `%(upstream:remotename)` / `%(upstream:remoteref)`
+  生成 `git fetch <remote> <remote-ref>:refs/heads/<branch>`；无 upstream 时仍保留 origin 同名兜底。
+- **错误不再被截断或吞掉**：面板失败原因保留多行关键信息（上限 600 字）并换行显示；自动 fetch 失败给出轻量提示；
+  `/git-commit` 的失败结果不再写入 5 分钟缓存，客户端把失败显示为错误而不是「无文件」。
+- **测试修复**：`update-branch.mjs` 从只打印 PASS/FAIL 改为真实断言；新增 `git-regressions.mjs` 覆盖子目录口径、
+  未跟踪 diff 越权、新建分支；插件逻辑 / HTTP / VDOM 测试补计数、diff、创建预览、发布按钮场景。
 
 - **diff 抽屉不是从底部上滑，而是出现在滚动内容的某个位置**（`dsh-devctl-panel`）：抽屉挂在 git 面板根上，
   而这个根同时是 `overflowY:auto` 的滚动容器，`absolute bottom:0` 于是相对"可滚动内容"定位——从很靠下的
@@ -15,7 +44,14 @@
 - **点提交记录会把所在分支收起**（`dsh-devctl-panel`）：展开的提交记录区嵌在分支行内部，而分支行整行点击是
   「展开/收起这个分支的提交记录」，点提交的那一拍同时冒泡到分支行——表现就是「点提交没展开，分支反而收起了，
   再点一次分支才看到提交已展开」。记录区根节点现在 `stopPropagation`，记录区内的点击（提交行、加载骨架、
-  作者行、空态文案）不再影响分支展开态；点分支行仍正常收起。`client-load.mjs` 补冒泡回归用例。
+ 作者行、空态文案）不再影响分支展开态；点分支行仍正常收起。`client-load.mjs` 补冒泡回归用例。
+
+### Security
+
+- **未跟踪 diff 只读真实 untracked 文件**：核心先归一化路径并拒绝 `.git` 元数据（`normalizeRepoPath` 同样拦截），
+  检查真实路径仍在项目内、拒绝符号链接与非普通文件，再用 `git ls-files --others --exclude-standard` 确认它确实是未跟踪文件；
+  已跟踪文件 / ignored 文件 / 越界路径不再能通过 `untracked=1` 读出内容。未跟踪行数统计也改为不跟随符号链接。
+- 公开核心的分支操作（switch / delete / merge / update / create）在核心层调用 `isSafeBranch` 校验，不再只依赖路由层。
 
 ## devctl 0.6.0 — 2026-12-07
 

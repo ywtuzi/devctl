@@ -45,6 +45,21 @@ export function elapsedOf(startedAt, now = Date.now()) {
   return fmt(Math.max(0, Math.round(ms / 1000)))
 }
 
+/**
+ * 操作失败原因摘要：保留前几行关键信息（git 的错误 / hint 常在后续行），而不是只截第一行。
+ * 仍然限长，避免把整段 stderr 塞进 toast / 面板。
+ */
+export function errorSummary(input, max = 600) {
+  const raw = stripAnsi(String(input == null ? '' : input)).trim()
+  if (!raw) return ''
+  const lines = raw.split(/\r?\n/).map((l) => l.trimEnd()).filter((l) => l.trim())
+  let text = lines.slice(0, 4).join('\n')
+  if (!text) text = raw
+  if (lines.length > 4) text += '\n…'
+  if (text.length > max) text = text.slice(0, Math.max(1, max - 1)) + '…'
+  return text
+}
+
 /** upstream `origin/feature/x` → 远端名；没有 upstream 时默认 origin */
 export function remoteOf(b) {
   return b && b.upstream ? b.upstream.split('/')[0] : 'origin'
@@ -201,6 +216,37 @@ export function applyStateFilter(files, stateFilter) {
   return stateFilter && stateFilter.size ? files.filter((f) => stateFilter.has(f.state)) : files
 }
 
+/** 变更文件按路径过滤：纯客户端，只处理已加载的清单（<=300 条） */
+export function filterChangedFiles(files, query) {
+  const list = files || []
+  const q = String(query == null ? '' : query).trim().toLowerCase()
+  return q ? list.filter((f) => f && typeof f.path === 'string' && f.path.toLowerCase().includes(q)) : list
+}
+
+/** 变更文件数按路径去重：MM 文件会同时进 staged/unstaged 两区，但仍是同一个文件 */
+export function uniqueFileCount(files) {
+  const seen = new Set()
+  for (const f of files || []) if (f && typeof f.path === 'string') seen.add(f.path)
+  return seen.size
+}
+
+/**
+ * 可提交文件集合：冲突未解决时不可提交，MM 双侧条目只算一次。
+ * includeAll=true 表示“全部暂存并提交”模式：包含未暂存 / 未跟踪文件（等价 git add -A 后）。
+ */
+export function stagedForCommit(files, conflicts = 0, includeAll = false) {
+  if (conflicts > 0) return []
+  const seen = new Set()
+  const out = []
+  for (const f of files || []) {
+    if (!f || f.state === 'conflict' || seen.has(f.path)) continue
+    if (!includeAll && !f.staged) continue
+    seen.add(f.path)
+    out.push(f)
+  }
+  return out
+}
+
 /** 本地分支展示列表：按搜索词过滤（大小写不敏感），当前分支置顶，其余按名排序 */
 export function sortLocals(list, query) {
   const q = String(query || '').trim().toLowerCase()
@@ -217,28 +263,83 @@ export function filterRemotes(list, query) {
 
 /** 没有 upstream 的本地分支：远端到底有没有同名分支（origin/x ↔ x） */
 export function hasRemoteTwin(remoteNames, name) {
-  return remoteNames.some((r) => r === name || r.endsWith(`/${name}`))
+  return Boolean(remoteTwin(remoteNames, name))
 }
 
-/** unified diff 单行分类：hunk 段头 / 文件头 meta / 新增 / 删除 / 不渲染的 diff 头 / 上下文 */
-export function diffLineKind(l) {
-  if (l.startsWith('@@')) return 'hunk'
-  if (l.startsWith('+++') || l.startsWith('---')) return 'meta'
+/** 找远端同名分支的完整 ref（优先 origin）；没有返回 null */
+export function remoteTwin(remoteNames, name) {
+  const list = remoteNames || []
+  return list.find((r) => r === `origin/${name}`)
+    || list.find((r) => r === name || r.endsWith(`/${name}`))
+    || null
+}
+
+/**
+ * unified diff 单行分类：hunk 段头 / 文件头 meta / 新增 / 删除 / 不渲染的 diff 头 / 上下文。
+ * state 可选：顺序解析时传入同一个 { inHunk }，避免把 hunk 内以 `+++ ` / `--- ` 开头的
+ * 增删内容误认成文件头（例如新增一行 `++ content` 的原始行是 `+++ content`）。
+ */
+export function diffLineKind(l, state) {
+  if (l.startsWith('diff ')) {
+    if (state) state.inHunk = false
+    return 'skip'
+  }
+  if (l.startsWith('@@')) {
+    if (state) state.inHunk = true
+    return 'hunk'
+  }
+  // 只有进入 hunk 之前（文件头区）的 `+++ ` / `--- ` 才是文件头
+  if (!(state && state.inHunk) && (l.startsWith('+++ ') || l.startsWith('--- '))) return 'meta'
   if (l.startsWith('+')) return 'add'
   if (l.startsWith('-')) return 'del'
-  if (l.startsWith('diff ') || l.startsWith('index ') || l.startsWith('\\')) return 'skip'
+  if (l.startsWith('index ') || l.startsWith('\\')) return 'skip'
   return 'ctx'
 }
 
-/** 新增 / 删除行数（不含 +++ / --- 文件头） */
-export function diffCounts(unified) {
+/** 顺序分类整段 unified diff（有状态，用于渲染与计数） */
+export function diffLineKinds(unified) {
+  const state = { inHunk: false }
+  return String(unified || '').split('\n').map((l) => diffLineKind(l, state))
+}
+
+/** 从已分类的 kinds 统计增删行数（避免再遍历 / 再分类一次） */
+export function diffCountsFromKinds(kinds) {
   let plus = 0, minus = 0
-  for (const l of String(unified || '').split('\n')) {
-    const k = diffLineKind(l)
+  for (const k of kinds || []) {
     if (k === 'add') plus++
     else if (k === 'del') minus++
   }
   return { plus, minus }
+}
+
+/**
+ * unified diff 的旧 / 新行号（与 lines/kinds 等长）：只给 hunk 内的内容行编号。
+ * 返回 null 的行（文件头 / hunk 头 / 提交说明等）不显示行号。
+ */
+export function diffLineNumbers(lines, kinds) {
+  const list = lines || []
+  const out = new Array(list.length).fill(null)
+  let oldNo = 0, newNo = 0, inHunk = false
+  for (let i = 0; i < list.length; i++) {
+    const l = list[i]
+    const k = kinds && kinds[i]
+    if (l.startsWith('diff ')) { inHunk = false; continue }
+    if (k === 'hunk') {
+      const m = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(l)
+      if (m) { oldNo = Number(m[1]); newNo = Number(m[2]); inHunk = true }
+      continue
+    }
+    if (!inHunk) continue
+    if (k === 'add') out[i] = { old: null, new: newNo++ }
+    else if (k === 'del') out[i] = { old: oldNo++, new: null }
+    else if (k === 'ctx' && l !== '') out[i] = { old: oldNo++, new: newNo++ }
+  }
+  return out
+}
+
+/** 新增 / 删除行数（不含 +++ / --- 文件头） */
+export function diffCounts(unified) {
+  return diffCountsFromKinds(diffLineKinds(unified))
 }
 
 /** /status 的 running 按项目任务表里的 kind 拆成 运行中 / 打包中 两类，并建 项目 → 实例 索引 */

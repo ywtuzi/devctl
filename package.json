@@ -70,6 +70,7 @@
     "test:lifecycle": "node test/lifecycle.mjs",
     "test:api": "node test/api.mjs",
     "test:git": "node test/git.mjs",
+    "test:git-regressions": "node test/git-regressions.mjs",
     "plugin:test": "node dsh-plugin/test/boundary.mjs && node dsh-plugin/test/resolve.mjs && node dsh-plugin/test/logic.mjs && node dsh-plugin/test/http.mjs && node dsh-plugin/test/client-load.mjs && node dsh-plugin/test/locale.mjs",
     "client:sync": "node scripts/build-client.mjs",
     "client:check": "node scripts/build-client.mjs --check",

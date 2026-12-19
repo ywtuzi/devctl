@@ -4,6 +4,7 @@ import assert from 'node:assert/strict'
 import {
   ANSI_RE,
   stripAnsi,
+  errorSummary,
   groupOf,
   GROUPS,
   PLATFORM_ORDER,
@@ -24,10 +25,17 @@ import {
   countTree,
   collectPaths,
   applyStateFilter,
+  filterChangedFiles,
+  uniqueFileCount,
+  stagedForCommit,
   sortLocals,
   filterRemotes,
   hasRemoteTwin,
+  remoteTwin,
   diffLineKind,
+  diffLineKinds,
+  diffLineNumbers,
+  diffCountsFromKinds,
   diffCounts,
   instanceIndex,
 } from '../client/logic.js'
@@ -232,6 +240,60 @@ const uni = ['diff --git a/x b/x', 'index 1..2', '--- a/x', '+++ b/x', '@@ -1 +1
 assert.deepEqual(diffCounts(uni), { plus: 2, minus: 1 }, '+++/--- 文件头不计入')
 assert.deepEqual(diffCounts(''), { plus: 0, minus: 0 })
 assert.deepEqual(diffCounts(undefined), { plus: 0, minus: 0 })
+
+// 回归：hunk 内容以 +++ / --- 开头时，不能被当成文件头吞掉
+assert.equal(diffLineKind('+++i;'), 'add', '新增行 +++i; 是 add')
+assert.equal(diffLineKind('---j;'), 'del', '删除行 ---j; 是 del')
+assert.deepEqual(diffCounts('@@ -1 +1 @@\n---j;\n+++i;\n'), { plus: 1, minus: 1 })
+const tricky = [
+  'diff --git a/x b/x', '--- a/x', '+++ b/x', '@@ -1 +1 @@',
+  '--- content', '+++ content', ' ctx',
+]
+assert.deepEqual(diffLineKinds(tricky.join('\n')), ['skip', 'meta', 'meta', 'hunk', 'del', 'add', 'ctx'],
+  '只有 hunk 之前的 ---/+++ 才是文件头')
+assert.deepEqual(diffCounts(tricky.join('\n')), { plus: 1, minus: 1 })
+assert.deepEqual(diffCountsFromKinds(['add', 'ctx', 'del', 'add']), { plus: 2, minus: 1 })
+const numbered = [
+  'commit abc', '--- a/x', '+++ b/x',
+  '@@ -10,3 +20,4 @@', ' line10', '-old11', '+new21', '+new22', ' line12',
+  '@@ -30,1 +40,1 @@', '-old30', '+new40',
+]
+const numberedKinds = diffLineKinds(numbered.join('\n'))
+assert.deepEqual(diffLineNumbers(numbered, numberedKinds), [
+  null, null, null, null,
+  { old: 10, new: 20 }, { old: 11, new: null }, { old: null, new: 21 }, { old: null, new: 22 }, { old: 12, new: 23 },
+  null, { old: 30, new: null }, { old: null, new: 40 },
+], '旧/新行号按 hunk 起始与增删上下文递增')
+assert.deepEqual(diffCountsFromKinds(numberedKinds), { plus: 3, minus: 2 }, '行号与计数复用同一份 kinds')
+
+// errorSummary：保留多行关键原因、限长，不能只剩第一行 200 字
+assert.equal(errorSummary(''), '')
+assert.equal(errorSummary('error: first\nhint: second\n\nthird\nfourth\nfifth'), 'error: first\nhint: second\nthird\nfourth\n…')
+assert.equal(errorSummary('x'.repeat(1000), 20).length, 20)
+assert.ok(errorSummary('\x1b[31merror\x1b[0m').includes('error'))
+
+// 变更文件数按路径去重；冲突未解决 / 冲突条目不算可提交
+assert.equal(uniqueFileCount([{ path: 'a' }, { path: 'a' }, { path: 'b' }]), 2)
+assert.equal(uniqueFileCount([]), 0)
+const mixedFiles = [
+  { path: 'a', staged: true, state: 'modified' },
+  { path: 'a', staged: false, state: 'modified' },
+  { path: 'b', staged: true, state: 'conflict' },
+  { path: 'c', staged: true, state: 'added' },
+  { path: 'd', staged: false, state: 'modified' },
+]
+assert.deepEqual(stagedForCommit(mixedFiles, 0).map((f) => f.path), ['a', 'c'], 'MM 只算一次，冲突条目排除')
+assert.deepEqual(stagedForCommit(mixedFiles, 0, true).map((f) => f.path), ['a', 'c', 'd'], '全部暂存模式包含未暂存文件，仍按路径去重')
+assert.deepEqual(stagedForCommit(mixedFiles, 1), [], '存在未解决冲突时不可提交')
+assert.deepEqual(stagedForCommit(mixedFiles, 1, true), [], '全部暂存模式也不能绕过未解决冲突')
+
+// 文件名过滤 / 同名远端分支选择（纯客户端，≤300 条清单）
+const filterList = [{ path: 'src/App.js' }, { path: 'docs/readme.md' }, { path: 'src/util.js' }]
+assert.deepEqual(filterChangedFiles(filterList, 'SRC/').map((f) => f.path), ['src/App.js', 'src/util.js'])
+assert.equal(filterChangedFiles(filterList, '  ').length, 3)
+assert.equal(remoteTwin(['upstream/feat', 'origin/feat'], 'feat'), 'origin/feat', '优先 origin')
+assert.equal(remoteTwin(['up/feat'], 'feat'), 'up/feat')
+assert.equal(remoteTwin(['origin/main'], 'feat'), null)
 
 // instanceIndex：/status 的 running 按任务 kind 拆成运行中 / 打包中
 const ps = [{ id: 'web', tasks: [{ name: 'dev', kind: 'run' }, { name: 'build', kind: 'build', label: '构建' }] }]

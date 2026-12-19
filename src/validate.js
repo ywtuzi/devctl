@@ -71,6 +71,8 @@ export function normalizeRepoPath(value) {
   if (posix.startsWith('/') || /^[A-Za-z]:/.test(posix)) return null
   const segments = posix.split('/').filter((seg) => seg && seg !== '.')
   if (!segments.length || segments.some((seg) => seg === '..')) return null
+  // .git 是仓库元数据，不属于可 diff / 暂存的项目内容（也是 git 的硬边界）
+  if (segments.some((seg) => seg.toLowerCase() === '.git')) return null
   return segments.join('/')
 }
 

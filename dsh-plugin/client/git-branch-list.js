@@ -1,6 +1,6 @@
         // 分支列表：本地 / 远端两组分支行（GitLens 式两行：名称+徽标+悬浮操作 / 短 sha+主题+时间），
         // 分支搜索、远端区折叠、提交记录展开与缓存都是本地状态；行点击展开提交记录，写操作经 onAction 预演
-        function BranchList({ id, branches, cmdBusy, disabled, call, fetching, onAction, onOpenDiff }) {
+        function BranchList({ id, branches, cmdBusy, disabled, call, fetching, onAction, onOpenDiff, onNewBranch }) {
           const [gitQuery, setGitQuery] = useState('')
           // 远端分支默认收起（本地分支常看，远端只在需要切/建分支时展开）
           const [gitRemoteOpen, setGitRemoteOpen] = useState(false)
@@ -8,6 +8,9 @@
           const [gitLogOpen, setGitLogOpen] = useState(() => new Set())
           // 已拉取的提交记录：{ [同上key]: { loading, commits, error } }
           const [gitLogs, setGitLogs] = useState({})
+          // 提交记录按需加载档位：只在用户点“加载更多”时 20 → 50 → 100，绝不预取
+          const LOG_PAGE = 20
+          const LOG_MAX = 100
           // 提交记录展开：{ [`${id}:${sha}`]: { loading, files, error } }；有 key = 展开
           const [gitCommitOpen, setGitCommitOpen] = useState({})
 
@@ -23,10 +26,26 @@
             })
             if (willOpen && gitLogs[key] === undefined) {
               setGitLogs((m) => ({ ...m, [key]: { loading: true } }))
-              call(`/git-log?id=${encodeURIComponent(id)}&branch=${encodeURIComponent(branch)}`)
-                .then((d) => setGitLogs((m) => ({ ...m, [key]: { loading: false, commits: d.commits || [] } })))
+              call(`/git-log?id=${encodeURIComponent(id)}&branch=${encodeURIComponent(branch)}&n=${LOG_PAGE}`)
+                .then((d) => setGitLogs((m) => ({ ...m, [key]: { loading: false, commits: d.commits || [], limit: LOG_PAGE } })))
                 .catch((e) => setGitLogs((m) => ({ ...m, [key]: { loading: false, error: e.message } })))
             }
+          }
+          const loadMoreLog = (section, branch) => {
+            const key = `${section}:${branch}`
+            const cur = gitLogs[key]
+            if (!cur || cur.loading || cur.loadingMore) return
+            const currentLimit = cur.limit || LOG_PAGE
+            if (currentLimit >= LOG_MAX) return
+            const nextLimit = currentLimit >= 50 ? LOG_MAX : 50
+            setGitLogs((m) => ({ ...m, [key]: { ...m[key], loadingMore: true, moreError: null } }))
+            call(`/git-log?id=${encodeURIComponent(id)}&branch=${encodeURIComponent(branch)}&n=${nextLimit}`)
+              .then((d) => setGitLogs((m) => {
+                const e = m[key]
+                if (!e) return m
+                return { ...m, [key]: { ...e, loading: false, loadingMore: false, limit: nextLimit, commits: d.commits || [], error: null } }
+              }))
+              .catch((err) => setGitLogs((m) => ({ ...m, [key]: { ...m[key], loadingMore: false, moreError: errorSummary(err && err.message, 300) } })))
           }
           const toggleCommit = (sha) => {
             const ck = `${id}:${sha}`
@@ -36,7 +55,13 @@
             }
             setGitCommitOpen((m) => ({ ...m, [ck]: { loading: true } }))
             call(`/git-commit?id=${encodeURIComponent(id)}&sha=${encodeURIComponent(sha)}`)
-              .then((r) => setGitCommitOpen((m) => ({ ...m, [ck]: { loading: false, files: (r && r.files) || [] } })))
+              .then((r) => {
+                if (r && r.ok === false) {
+                  setGitCommitOpen((m) => ({ ...m, [ck]: { loading: false, error: errorSummary(r.error || t('git.unknownReason'), 300) } }))
+                  return
+                }
+                setGitCommitOpen((m) => ({ ...m, [ck]: { loading: false, files: (r && r.files) || [] } }))
+              })
               .catch((err) => setGitCommitOpen((m) => ({ ...m, [ck]: { loading: false, error: err.message } })))
           }
           // 展开的提交记录区是**独立交互区**（点提交 = 展开文件清单、点文件 = 看该提交内的差异），
@@ -47,7 +72,7 @@
           const history = (section, branch) =>
             gitLogOpen.has(`${section}:${branch}`)
               ? h('div', { className: 'devctl-branch-log', onClick: (ev) => ev.stopPropagation() },
-                  h(HistoryBlock, { id, branch, rec: gitLogs[`${section}:${branch}`], commitOpen: gitCommitOpen, onToggleCommit: toggleCommit, onOpenDiff }))
+                  h(HistoryBlock, { id, branch, rec: gitLogs[`${section}:${branch}`], commitOpen: gitCommitOpen, onToggleCommit: toggleCommit, onOpenDiff, onLoadMore: () => loadMoreLog(section, branch) }))
               : null
 
           // 分支行第二行：短 sha + 提交主题 + 相对时间（时间属于最新提交，右对齐放行尾）
@@ -74,8 +99,9 @@
           const remotes = filterRemotes(remoteAll, gitQuery)
           const remoteNames = remoteAll.map((r) => r.name)
 
-          const branchRow = (b) =>
-            h('div', { key: `local-${b.name}`, className: 'devctl-branch-row', style: { padding: '1px 0', cursor: 'pointer' }, title: t('git.historyTip'), onClick: rowClick('local', b.name) },
+          const branchRow = (b) => {
+            const twin = !b.upstream ? remoteTwin(remoteNames, b.name) : null
+            return h('div', { key: `local-${b.name}`, className: 'devctl-branch-row', style: { padding: '1px 0', cursor: 'pointer' }, title: t('git.historyTip'), onClick: rowClick('local', b.name) },
               h('div', {
                 // position:relative —— 悬浮操作按钮层的定位锚点
                 style: { position: 'relative', display: 'flex', alignItems: 'center', gap: 6, padding: '3px 8px', borderRadius: 6 },
@@ -107,6 +133,15 @@
                         onClick: () => onAction('update', b.name, remoteOf(b)),
                       }, cmdBusy === 'update' ? '…' : t('git.update'))
                     : null,
+                  // 远端已有同名分支、本地未设置 upstream：一键关联（只写本地 upstream 配置）
+                  twin
+                    ? h('button', {
+                        style: { ...styles.btn, ...styles.btnGhost, fontSize: 10, padding: '1px 6px' },
+                        disabled,
+                        title: tf('git.trackUpstreamTip', { remote: twin }),
+                        onClick: () => onAction('upstream', b.name, undefined, undefined, twin),
+                      }, cmdBusy === 'upstream' ? '…' : t('git.trackUpstream'))
+                    : null,
                   // 合并进当前分支（非当前本地分支；冲突时状态卡会出现「放弃合并」）
                   !b.current
                     ? h('button', {
@@ -130,6 +165,7 @@
                 baseBadge(b, branches.base)),
               commitLine(b),
               history('local', b.name))
+          }
 
           const remoteRow = (r) => {
             // 去掉 origin/ 前缀：git switch <name> 会 DWIM 自动建本地跟踪分支
@@ -166,14 +202,19 @@
               : null,
             // 本地分支列表：当前分支不单独拎出（顶部状态卡已显示），
             // 与其他分支同列，● 圆点 + 「当前」标记区分，排序置顶；计数右对齐
-            locals.length
-              ? h('div', null,
-                  h('div', { style: styles.sectionHead },
-                    h('span', null, t('git.local')),
-                    branches.base ? h('span', { style: { ...styles.meta, fontSize: 10, marginLeft: 4 } }, `${t('git.vsBase')} ${branches.base}`) : null,
-                    h('span', { style: { ...styles.groupCount, marginLeft: 'auto' } }, String(locals.length))),
-                  locals.map(branchRow))
-              : null,
+            // 本地分支区始终渲染：仓库还没有本地分支 / 搜索无匹配时，也要能从这里新建分支
+            h('div', null,
+              h('div', { style: styles.sectionHead },
+                h('span', null, t('git.local')),
+                branches.base ? h('span', { style: { ...styles.meta, fontSize: 10, marginLeft: 4 } }, `${t('git.vsBase')} ${branches.base}`) : null,
+                h('button', {
+                  style: { ...styles.btn, ...styles.btnGhost, fontSize: 10, padding: '1px 8px', marginLeft: 4 },
+                  disabled,
+                  title: t('git.newBranchTip'),
+                  onClick: (e) => { e.stopPropagation(); onNewBranch() },
+                }, `＋ ${t('git.newBranch')}`),
+                h('span', { style: { ...styles.groupCount, marginLeft: 'auto' } }, String(locals.length))),
+              locals.map(branchRow)),
             remotes.length
               ? h('div', { style: { marginTop: 10 } },
                   // 区头行：左侧点按折叠/展开，右侧 fetch（与远端语义绑定）

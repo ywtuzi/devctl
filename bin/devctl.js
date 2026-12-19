@@ -461,7 +461,7 @@ async function cmdGit(opts, ctx) {
   const sub = opts._[1]
   const id = opts._[2]
   const arg = opts._[3]
-  const { readBranchFast, gitStatusDetail, gitBranches, gitLog, gitFetch, gitPull, gitSwitch, gitUpdateBranch, gitDeleteBranch, gitMerge, gitMergeAbort, gitCommit, gitPush, gitStage, gitUnstage, parseFetchDeleted, mapLimit } = await import('../src/git.js')
+  const { readBranchFast, gitStatusDetail, gitBranches, gitLog, gitFetch, gitPull, gitSwitch, gitCreateBranch, gitSetUpstream, gitUpdateBranch, gitDeleteBranch, gitMerge, gitMergeAbort, gitCommit, gitPush, gitStage, gitUnstage, parseFetchDeleted, mapLimit } = await import('../src/git.js')
 
   if (sub === 'status') {
     // devctl git status [--json]：全部项目的分支速览（零 spawn 直读）
@@ -479,7 +479,7 @@ async function cmdGit(opts, ctx) {
     return
   }
 
-  if (!id) fail('用法: devctl git <status|branches|log|files|fetch|pull|switch|update|delete|merge|abort|commit|push> <项目ID> [分支名]')
+  if (!id) fail('用法: devctl git <status|branches|log|files|fetch|pull|switch|create|upstream|update|delete|merge|abort|commit|push> <项目ID> [分支名]')
   const projects = scan(ctx.root, ctx.config)
   const project = requireProject(projects, id)
 
@@ -530,6 +530,26 @@ async function cmdGit(opts, ctx) {
     if (opts.json) return console.log(JSON.stringify({ ok: r.ok, out: r.out.trim(), error: r.err }))
     if (!r.ok) fail(r.err || 'switch 失败')
     console.log(`${c.green('✓')} ${project.id} → ${arg}`)
+    return
+  }
+
+  if (sub === 'create') {
+    if (!arg) fail('用法: devctl git create <项目ID> <新分支名>')
+    const r = await gitCreateBranch(project.absPath, arg)
+    if (opts.json) return console.log(JSON.stringify({ ok: r.ok, out: r.out.trim(), error: r.err }))
+    if (!r.ok) fail(r.err || 'create 失败')
+    console.log(`${c.green('✓')} ${project.id} · 已从当前 HEAD 新建并切换到 ${arg}`)
+    return
+  }
+
+  if (sub === 'upstream') {
+    if (!arg) fail('用法: devctl git upstream <项目ID> <本地分支> <远端分支，如 origin/feature/x>')
+    const upstream = opts._[4]
+    if (!upstream) fail('用法: devctl git upstream <项目ID> <本地分支> <远端分支，如 origin/feature/x>')
+    const r = await gitSetUpstream(project.absPath, arg, upstream)
+    if (opts.json) return console.log(JSON.stringify({ ok: r.ok, out: r.out.trim(), error: r.err }))
+    if (!r.ok) fail(r.err || 'upstream 失败')
+    console.log(`${c.green('✓')} ${project.id} · ${arg} 已关联到 ${upstream}`)
     return
   }
 
@@ -625,7 +645,7 @@ async function cmdGit(opts, ctx) {
     return
   }
 
-  fail(`未知 git 子命令: ${sub}\n  可用: status / branches / files / fetch / pull / switch / update / delete / merge / abort / stage / unstage / commit / push`)
+  fail(`未知 git 子命令: ${sub}\n  可用: status / branches / files / fetch / pull / switch / create / upstream / update / delete / merge / abort / stage / unstage / commit / push`)
 }
 
 /** 工作区配置文件：查看路径 / 不存在时按模板创建 */
@@ -773,6 +793,8 @@ ${c.bold('devctl')} —— 多仓工作区项目运行器
                      fetch <项目>              拉取远端（--prune）
                      pull <项目>               拉取并快进（--ff-only，脏工作区会拒绝）
                      switch <项目> <分支>      切换分支
+                     create <项目> <分支>      从当前 HEAD 新建并切换分支
+                     upstream <项目> <本地分支> <远端分支>  关联同名远端分支（只写 upstream 配置）
                      update <项目> <分支>      不切分支，把该分支快进到远端（fetch ff）
                      delete <项目> <分支>      删除本地分支（仅已合并，--force 用 -D）
                      merge <项目> <分支>       合并进当前分支

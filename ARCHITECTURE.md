@@ -128,7 +128,7 @@ Maven 默认 Windows GBK、POSIX UTF-8，可由 `toolchain.mavenEncoding` 覆盖
   `.git` 文件、子目录向上找仓库根），随 `/projects` 热路径返回，零 spawn。
 - **Tier 1 按需详情**：`gitSnapshot()` 并行跑 `status -sb -unormal` / `for-each-ref` /
   `--numstat`；**用户点开该项目的 git 面板才执行**，30s 缓存。
-- **Tier 2 显式操作**：fetch / pull --ff-only / switch / update / delete / merge /
+- **Tier 2 显式操作**：fetch / pull --ff-only / switch / create / upstream / update / delete / merge /
   abort / stage / unstage / commit / push，面板一律先预演（展示真实命令）确认后经 CLI 执行，
   与终端同路径。
 

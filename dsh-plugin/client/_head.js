@@ -23,6 +23,7 @@ window.__ModuleLoader__.load({
     // 面板纯逻辑（分组 / 时长 / 任务文案 / 搜索匹配 …）来自 client/logic.js，见上方生成块
     const {
       stripAnsi,
+      errorSummary,
       groupOf,
       GROUPS,
       fmt,
@@ -40,10 +41,17 @@ window.__ModuleLoader__.load({
       statOf,
       collectPaths,
       applyStateFilter,
+      filterChangedFiles,
+      uniqueFileCount,
+      stagedForCommit,
       sortLocals,
       filterRemotes,
       hasRemoteTwin,
+      remoteTwin,
       diffLineKind,
+      diffLineKinds,
+      diffLineNumbers,
+      diffCountsFromKinds,
       diffCounts,
     } = L
 
@@ -61,4 +69,3 @@ window.__ModuleLoader__.load({
     // 统一入口：有图标用图标（16px，与工作区文件面板一致），否则回退字符
     const fileTypeIcon = (name, size = 14) =>
       FileTypeIcon && classifyFileType ? h(FileTypeIcon, { kind: classifyFileType(name), size }) : null
-

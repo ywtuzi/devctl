@@ -116,8 +116,10 @@ const routes = {
   '/git-action': {},
   '/git-log': {},
 }
+const routeCalls = {}
 const fetch = async (url) => {
   const path = String(url).replace(/^\/devctl-api/, '').split(/[?#]/)[0]
+  routeCalls[path] = (routeCalls[path] || 0) + 1
   const body = path in routes ? routes[path] : {}
   return { ok: true, status: 200, statusText: 'OK', text: async () => JSON.stringify(body) }
 }
@@ -232,7 +234,10 @@ routes['/git-detail'] = {
   numstat: { ok: true, staged: { 'src/b.js': { add: 3, del: 0 } }, worktree: { 'src/a.js': { add: 1, del: 2 } } },
   branches: {
     ok: true, base: 'main',
-    local: [{ name: 'main', current: true, upstream: 'origin/main', ahead: 1, behind: 0, sha: 'abc1234', subject: 'init', when: '1h ago' }],
+    local: [
+      { name: 'main', current: true, upstream: 'origin/main', ahead: 1, behind: 0, sha: 'abc1234', subject: 'init', when: '1h ago' },
+      { name: 'feature/x', current: false, upstream: null, ahead: 0, behind: 0, sha: 'def5678', subject: 'wip', when: '2h ago' },
+    ],
     remote: [{ name: 'origin/main' }, { name: 'origin/feature/x' }],
   },
 }
@@ -315,6 +320,105 @@ assert.ok(!findBy(v, (n) => n.props && n.props.className === 'devctl-drawer'), '
 bubble([findBy(v, (n) => n.type === 'div' && n.props && n.props.className === 'devctl-branch-row')])
 v = renderPanel()
 assert.ok(!textOf(v).includes('first commit'), '再点分支行应收起记录区')
+
+// 7.6b) 历史按需加载更多：点击才请求，20 → 50；不预取。
+const twentyCommits = Array.from({ length: 20 }, (_, i) => ({ sha: `c${String(i).padStart(6, '0')}`, subject: `load commit ${i}`, author: 'tester', when: 'now' }))
+routes['/git-log'] = { commits: twentyCommits }
+const featureRow = findBy(v, (n) => n.type === 'div' && n.props && n.props.className === 'devctl-branch-row' && textOf(n).includes('feature/x'))
+assert.ok(featureRow, '本地 feature/x 分支行应渲染')
+const trackBtn = findBy(featureRow, (n) => n.type === 'button' && textOf(n).trim() === '关联远端')
+assert.ok(trackBtn, '本地分支无 upstream 且远端有同名分支时显示「关联远端」')
+assert.ok(String(trackBtn.props.title || '').includes('origin/feature/x'), '关联目标应为 origin/feature/x')
+const beforeLogCalls = routeCalls['/git-log'] || 0
+bubble([featureRow])
+v = renderPanel()
+cleanup = await flushEffects()
+cleanup()
+v = renderPanel()
+assert.equal((routeCalls['/git-log'] || 0) - beforeLogCalls, 1, '展开提交记录只请求一次 git-log')
+assert.ok(textOf(v).includes('load commit 0'), '展开后显示提交')
+const loadMoreBtn = findBy(v, (n) => n.type === 'button' && textOf(n).trim() === '加载更多')
+assert.ok(loadMoreBtn, '满 20 条时显示加载更多')
+const beforeMoreCalls = routeCalls['/git-log'] || 0
+click(loadMoreBtn)
+v = renderPanel()
+assert.ok(textOf(v).includes('加载中…'), '加载更多点击后按钮进入加载态')
+cleanup = await flushEffects()
+cleanup()
+v = renderPanel()
+assert.equal((routeCalls['/git-log'] || 0) - beforeMoreCalls, 1, '加载更多只发一次请求')
+assert.ok(!findBy(v, (n) => n.type === 'button' && textOf(n).trim() === '加载更多'), '后端仍只有 20 条时，请求 n=50 后不再显示加载更多')
+
+// 7.7) 新建分支入口：打开输入抽屉（不直接执行写操作）
+const newBranchBtn = findBy(v, (n) => n.type === 'button' && textOf(n).includes('新建分支'))
+assert.ok(newBranchBtn, '本地分支区要有新建分支入口')
+click(newBranchBtn)
+v = renderPanel()
+const branchInput = findBy(v, (n) => n.type === 'input' && n.props && n.props.placeholder === '新分支名，例如 feature/login')
+assert.ok(branchInput, '点新建分支打开分支名输入抽屉')
+assert.ok(findBy(v, (n) => n.props && n.props.className === 'devctl-drawer'), '新建分支是抽屉层，不是浏览器 prompt')
+click(findBy(v, (n) => n.props && n.props.className === 'devctl-mask'))
+v = renderPanel()
+
+// 7.7b) 提交加速：抽屉显示将提交文件；可切换全部暂存；草稿/最近信息只走 localStorage，零网络 / git 请求
+localStorage.setItem('devctl.git.recentCommitMessages', JSON.stringify(['fix: recent message']))
+const beforeCommitCalls = Object.values(routeCalls).reduce((a, b) => a + b, 0)
+const heroCommitBtn = findBy(v, (n) => n.type === 'button' && textOf(n).includes('✎') && textOf(n).includes('提交'))
+assert.ok(heroCommitBtn, 'hero 提交按钮应可点（有已暂存文件）')
+click(heroCommitBtn)
+v = renderPanel()
+let commitDrawer = findBy(v, (n) => n.props && n.props.className === 'devctl-drawer')
+assert.ok(commitDrawer, '点提交打开提交抽屉')
+assert.ok(textOf(commitDrawer).includes('src/b.js'), '提交抽屉列出将提交的已暂存文件')
+assert.ok(!textOf(commitDrawer).includes('src/a.js'), '默认只列已暂存文件，不混入未暂存')
+const recentBtn = findBy(commitDrawer, (n) => n.type === 'button' && textOf(n).trim() === 'fix: recent message')
+assert.ok(recentBtn, '最近提交信息渲染为可点选项')
+click(recentBtn)
+v = renderPanel()
+commitDrawer = findBy(v, (n) => n.props && n.props.className === 'devctl-drawer')
+let commitTextarea = findBy(commitDrawer, (n) => n.type === 'textarea')
+assert.equal(commitTextarea.props.value, 'fix: recent message', '点最近提交信息填入输入框')
+const draftStore = JSON.parse(localStorage.getItem('devctl.git.commitDrafts') || '[]')
+assert.ok(draftStore.some((x) => x.id === 'demo-app' && x.msg === 'fix: recent message'), '输入内容即时写入本地草稿')
+const allToggle = findBy(commitDrawer, (n) => n.type === 'button' && textOf(n).includes('全部暂存并提交（另有'))
+assert.ok(allToggle, '同时有未暂存文件时提供「全部暂存并提交」切换')
+click(allToggle)
+v = renderPanel()
+commitDrawer = findBy(v, (n) => n.props && n.props.className === 'devctl-drawer')
+assert.ok(textOf(commitDrawer).includes('src/a.js') && textOf(commitDrawer).includes('src/b.js'), '全部暂存模式列出所有将提交文件')
+assert.ok(findBy(commitDrawer, (n) => n.type === 'button' && textOf(n).trim() === '全部暂存并提交'), '全部暂存模式提交按钮明确显示')
+assert.equal(Object.values(routeCalls).reduce((a, b) => a + b, 0), beforeCommitCalls, '打开抽屉/点最近信息/切换模式不应新增任何请求')
+click(findBy(v, (n) => n.props && n.props.className === 'devctl-mask'))
+v = renderPanel()
+localStorage.setItem('devctl.git.recentCommitMessages', '[]')
+localStorage.setItem('devctl.git.commitDrafts', '[]')
+
+// 7.8) 无 upstream 的本地新分支：git status 的 ahead=0，但“发布分支”必须可点
+routes['/git-detail'] = {
+  absPath: '/repo/demo-app',
+  status: {
+    ok: true, branch: 'feature/new', upstream: null, dirty: true, ahead: 0, behind: 0, conflicts: 0, untracked: 1,
+    files: [{ path: 'new.js', state: 'untracked', staged: false }],
+    fileCounts: { untracked: 1 }, filesTruncated: false,
+  },
+  numstat: { ok: true, staged: {}, worktree: { 'new.js': { add: 4, del: 0 } } },
+  branches: {
+    ok: true, base: 'main',
+    local: [{ name: 'feature/new', current: true, upstream: null, ahead: 0, behind: 0, sha: 'abc1234', subject: 'wip', when: 'now' }],
+    remote: [],
+  },
+}
+const reloadBtn = findBy(v, (n) => n.type === 'button' && n.props.title === '刷新')
+assert.ok(reloadBtn, 'git 面板要有刷新按钮')
+click(reloadBtn)
+v = renderPanel()
+cleanup = await flushEffects()
+cleanup()
+v = renderPanel()
+assert.ok(textOf(v).includes('feature/new'), '刷新后显示无 upstream 的新分支')
+const publishBtn = findBy(v, (n) => n.type === 'button' && textOf(n).includes('发布分支'))
+assert.ok(publishBtn, '无 upstream 时推送按钮应显示为发布分支')
+assert.equal(publishBtn.props.disabled, false, '无 upstream 的本地分支应能直接发布（不能因 ahead=0 被禁用）')
 
 // Esc 逐层退出：无抽屉时退回列表
 clickless = findBy(v, (n) => n.type === 'div' && typeof n.props.onKeyDown === 'function')

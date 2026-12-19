@@ -195,6 +195,42 @@ try {
 
   r = await request('/git-diff?id=web&path=../outside.txt', { headers: { cookie } })
   assert.equal(r.status, 400)
+  // 未跟踪 diff 入口不能读仓库元数据 / 已跟踪文件（不能把任意文件伪装成 untracked 新文件）
+  r = await request('/git-diff?id=web&path=.git/config&untracked=1', { headers: { cookie } })
+  assert.equal(r.status, 400)
+  r = await request('/git-diff?id=web&path=package.json&untracked=1', { headers: { cookie } })
+  assert.equal(r.status, 200)
+  assert.ok(r.data.error, '已跟踪文件不能走 untracked diff')
+  assert.equal(r.data.unified, undefined)
+  // 新建分支（只预演，不真正切仓库）：应与 CLI / 确认抽屉走同一份命令规则
+  r = await request('/git-action', {
+    method: 'POST',
+    headers: { cookie, 'content-type': 'application/json' },
+    body: JSON.stringify({ id: 'web', op: 'create', branch: 'feature/light', preview: true }),
+  })
+  assert.equal(r.status, 200)
+  assert.equal(r.data.cmd, 'git switch -c feature/light')
+  // 全部暂存并提交 / 关联远端分支：只预演，不真正改 fixture 仓
+  r = await request('/git-action', {
+    method: 'POST',
+    headers: { cookie, 'content-type': 'application/json' },
+    body: JSON.stringify({ id: 'web', op: 'commit-all', msg: 'feat: all', preview: true }),
+  })
+  assert.equal(r.status, 200)
+  assert.equal(r.data.cmd, 'git add -A -- . && git commit -m "feat: all"')
+  r = await request('/git-action', {
+    method: 'POST',
+    headers: { cookie, 'content-type': 'application/json' },
+    body: JSON.stringify({ id: 'web', op: 'upstream', branch: 'main', upstream: 'origin/main', preview: true }),
+  })
+  assert.equal(r.status, 200)
+  assert.equal(r.data.cmd, 'git branch --set-upstream-to=origin/main main')
+  r = await request('/git-action', {
+    method: 'POST',
+    headers: { cookie, 'content-type': 'application/json' },
+    body: JSON.stringify({ id: 'web', op: 'upstream', branch: 'main', preview: true }),
+  })
+  assert.equal(r.status, 400, 'upstream 缺少远端分支应拒绝')
   // 提交展开 / 带 rev 的 diff：sha 形状校验在路由层（防选项注入），非法直接 400，不碰 git
   r = await request('/git-commit?id=web&sha=--upload-pack=x', { headers: { cookie } })
   assert.equal(r.status, 400)

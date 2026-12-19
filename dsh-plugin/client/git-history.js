@@ -1,18 +1,21 @@
         // 提交记录展开块：某分支最近若干条提交；点提交行展开它改了哪些文件（首展才请求），点文件看该提交里的差异
-        function HistoryBlock({ id, branch, rec, commitOpen, onToggleCommit, onOpenDiff }) {
+        function HistoryBlock({ id, branch, rec, commitOpen, onToggleCommit, onOpenDiff, onLoadMore }) {
           const open = (load) =>
             h('div', { key: 'log', className: 'devctl-expand-in', style: { display: 'flex', flexDirection: 'column', gap: 5, padding: '4px 8px 6px 26px' } },
               [0, 1, 2].map((i) => h('div', { key: i, className: 'devctl-skel', style: { height: 12, width: `${85 - i * 12}%` } })))
           if (!rec || rec.loading) return open()
-          if (rec.error) {
+          const commits = rec.commits || []
+          if (rec.error && !commits.length) {
             return h('div', { key: 'log', className: 'devctl-expand-in', style: { padding: '2px 8px 6px 26px', color: 'var(--dsw-alias-state-error-primary)', fontSize: 11 } },
               tf('git.logFail', { msg: rec.error }))
           }
-          if (!rec.commits.length) {
+          if (!commits.length) {
             return h('div', { key: 'log', className: 'devctl-expand-in', style: { ...styles.meta, fontSize: 11, padding: '2px 8px 6px 26px' } }, t('git.historyEmpty'))
           }
+          const limit = rec.limit || 20
+          const hasMore = commits.length >= limit && limit < 100
           return h('div', { key: 'log', className: 'devctl-expand-in', style: { padding: '2px 8px 6px 22px' } },
-            rec.commits.map((cm) => {
+            commits.map((cm) => {
               const co = commitOpen[`${id}:${cm.sha}`]
               return h('div', { key: cm.sha + cm.subject, style: { padding: '2px 0', borderLeft: '1px solid var(--dsw-alias-border-l2)', paddingLeft: 10, marginLeft: 4 } },
                 h('div', {
@@ -50,5 +53,15 @@
                                     : null))
                             : h('div', { style: { ...styles.meta, fontSize: 11 } }, t('git.commitNoFiles')))
                   : null)
-            }))
+            }),
+            rec.moreError
+              ? h('div', { style: { color: 'var(--dsw-alias-state-error-primary)', fontSize: 11, marginTop: 4 } }, tf('git.logFail', { msg: rec.moreError }))
+              : null,
+            hasMore || rec.loadingMore
+              ? h('button', {
+                  style: { ...styles.btn, ...styles.btnGhost, fontSize: 10, padding: '1px 8px', marginTop: 6 },
+                  disabled: Boolean(rec.loadingMore),
+                  onClick: (ev) => { ev.stopPropagation(); onLoadMore() },
+                }, rec.loadingMore ? t('git.loadingMore') : t('git.loadMore'))
+              : null)
         }

@@ -131,6 +131,8 @@ export {
   gitFetch,
   gitPull,
   gitSwitch,
+  gitCreateBranch,
+  gitSetUpstream,
   gitUpdateBranch,
   gitDeleteBranch,
   gitMerge,

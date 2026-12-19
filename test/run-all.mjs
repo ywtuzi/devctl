@@ -27,6 +27,7 @@ const FILES = [
   'record-race.mjs',
   'git.mjs',
   'update-branch.mjs',
+  'git-regressions.mjs',
   'git-ops.mjs',
 ]
 const TIMEOUT_MS = 90 * 1000

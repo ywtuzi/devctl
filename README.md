@@ -44,8 +44,8 @@ devctl 把这些差异收敛成一次扫描的结果：**不需要配置就能�
 - **端口冲突自动偏移**：vue-cli（`PORT`）与 vite（`--port`）都能偏移，预演与执行共用同一套选择
 - **剔除 / 选入**：交互状态单独存放，不改你手写的配置；基础设施目录（`node_modules` 等）不会提供选入
 - **后端 debug**：给 `spring-boot:run` 注入 JDWP（默认 5005，只监听 localhost），IDE 直接 attach
-- **git 集成**：分支速览零 spawn；status / branches / files / fetch / pull / switch / merge /
-  commit / push 全支持（面板里写操作都要先预演确认）
+- **git 集成**：分支速览零 spawn；status / branches / files / fetch / pull / switch / create / upstream / merge /
+  commit / push 全支持（面板里写操作都要先预演确认；新分支可直接发布并建立 upstream；提交抽屉支持全部暂存并提交、草稿与最近信息、diff 行号、历史加载更多，均为按需轻量交互）
 - **全链路 `--json`**：agent 不需要解析人类输出
 - **公开编程接口**：`import { buildPlan, readStatus, readLog } from '@ywtuzi/devctl'`，
   `API_VERSION` 版本化，插件 / MCP / 编辑器扩展都能进程内复用
@@ -118,6 +118,8 @@ devctl git log <项目> <分支> [-n 20]      # 分支最近提交
 devctl git fetch <项目>                   # fetch --prune
 devctl git pull <项目>                    # pull --ff-only（脏工作区会拒绝）
 devctl git switch <项目> <分支>           # 切换分支
+devctl git create <项目> <新分支>         # 从当前 HEAD 新建并切换分支
+devctl git upstream <项目> <本地分支> <远端分支>  # 关联已有远端分支（只写 upstream 配置）
 devctl git update <项目> <分支>           # 不切分支，把该分支快进到远端
 devctl git delete <项目> <分支> [--force]  # 默认 -d 只删已合并；--force → -D
 devctl git merge <项目> <分支>            # 合并进当前分支

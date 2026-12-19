@@ -8,6 +8,8 @@
           const [showFiles, setShowFiles] = useState(null)
           // 按状态过滤（点 chip 或文件行的状态字母切换；空 = 不过滤）
           const [stateFilter, setStateFilter] = useState(() => new Set())
+          // 文件名过滤：只过滤当前已加载的 ≤300 条清单，纯客户端 O(n)，不新增请求 / git 调用
+          const [fileQuery, setFileQuery] = useState('')
           // 目录折叠状态（Set<目录全路径>）
           const [collapsedDirs, setCollapsedDirs] = useState(() => new Set())
           // 树高：null = 默认上限；拖底边调整，只在本次挂载内有效（不持久化）
@@ -34,7 +36,12 @@
           if (!ok) return null
 
           const show = showFiles === null ? allFiles.length > 0 : showFiles
-          const shownFiles = applyStateFilter(allFiles, stateFilter)
+          const q = fileQuery.trim().toLowerCase()
+          const qFiles = filterChangedFiles(allFiles, fileQuery)
+          const shownFiles = applyStateFilter(qFiles, stateFilter)
+          const filtering = Boolean(stateFilter.size || q)
+          const totalFiles = uniqueFileCount(allFiles)
+          const shownFileCount = uniqueFileCount(shownFiles)
           const stagedFiles = shownFiles.filter((f) => f.staged)
           const unstagedFiles = shownFiles.filter((f) => !f.staged)
           const toggleStateFilter = (state) => setStateFilter((s) => {
@@ -237,9 +244,9 @@
                 onClick: () => setShowFiles(!show),
               },
                 h('span', { style: { fontSize: 9, color: 'var(--dsw-alias-label-secondary)' } }, show ? '▾' : '▸'),
-                stateFilter.size
-                  ? `${shownFiles.length} / ${allFiles.length}${st.filesTruncated ? '+' : ''} ${t('git.files')}`
-                  : `${allFiles.length}${st.filesTruncated ? '+' : ''} ${t('git.files')}`),
+                filtering
+                  ? `${shownFileCount} / ${totalFiles}${st.filesTruncated ? '+' : ''} ${t('git.files')}`
+                  : `${totalFiles}${st.filesTruncated ? '+' : ''} ${t('git.files')}`),
               filterChips,
               clearChip,
               // 状态图例：悬浮显示完整对照表（含目录计数说明），零渲染开销
@@ -247,6 +254,15 @@
                 style: { ...styles.btn, ...styles.btnGhost, padding: '1px 6px', fontSize: 10, marginLeft: 'auto' },
                 title: t('git.legend'), tabIndex: -1,
               }, 'ⓘ')),
+            show && totalFiles > 8
+              ? h('div', { style: { marginTop: 4 } },
+                  h('input', {
+                    style: { ...styles.search, width: '100%' },
+                    value: fileQuery,
+                    placeholder: t('git.fileFilterPh'),
+                    onChange: (e) => setFileQuery(e.target.value),
+                  }))
+              : null,
             // 变更树（单一容器，默认展开）：根级分组 = 待提交(绿点) / 变更(琥珀点)，组内目录链压缩。
             // 高度：默认上限 320px 内滚（20+ 文件时不再把整页拉长），底边可拖拽调整
             show
@@ -275,6 +291,9 @@
                         h('div', { key: 'gb-unstaged', style: styles.zoneBody },
                           treeRows(buildTree(unstagedFiles), '', 0, 'unstaged')),
                       ]
+                    : null,
+                  !stagedFiles.length && !unstagedFiles.length && q
+                    ? h('div', { style: { ...styles.meta, fontSize: 10, padding: '6px 8px' } }, t('git.filesNoMatch'))
                     : null,
                   st.filesTruncated
                     ? h('div', { style: { ...styles.meta, fontSize: 10, padding: '4px 8px' } }, t('git.filesTruncated'))

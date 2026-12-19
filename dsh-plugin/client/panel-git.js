@@ -51,6 +51,20 @@
           return null
         }
 
+        // 长操作计时：只在本组件内每秒 tick，父面板不因计时重绘；卸载即清定时器。
+        // 只在 fetch/pull/push/commit 等显式写操作执行期间存在，不新增请求也不轮询服务端。
+        function GitOpIndicator({ op, startedAt }) {
+          const [, setTick] = useState(0)
+          useEffect(() => {
+            const timer = setInterval(() => setTick((x) => x + 1), 1000)
+            return () => clearInterval(timer)
+          }, [])
+          const seconds = Math.max(0, Math.floor((Date.now() - startedAt) / 1000))
+          const label = op === 'commit-all' ? t('git.commitAll') : op === 'upstream' ? t('git.trackUpstream') : op
+          return h('div', { style: { ...styles.meta, color: 'var(--dsw-alias-state-warn-primary)', padding: '4px 0' } },
+            tf('git.opRunning', { op: label, seconds }))
+        }
+
         // Git 面板：挂载即按需拉 git-detail（内存缓存先渲染再静默刷新）并后台 fetch 一次；
         // 写操作一律 预演 → 确认抽屉 → 执行 → 静默刷新；变更树 / 分支列表 / 三个 git 抽屉是子组件
         function GitPanel({ id, mem, gitBranches, gitKnown, api, shell, onKnown, onBack }) {
@@ -66,6 +80,10 @@
           const [gitConfirm, setGitConfirm] = useState(null)
           // commit 起草层：{ id, msg } —— 提交信息必须用户显式输入，面板不做任何自动提交
           const [gitCommitDraft, setGitCommitDraft] = useState(null)
+          // 新建分支输入层：{ id } —— 只收分支名，提交后复用统一的预演/确认/执行链路
+          const [gitBranchDraft, setGitBranchDraft] = useState(null)
+          // 当前正在执行的写操作：{ op, startedAt }；计时放在独立子组件里，不带动整块面板每秒重绘
+          const [gitOp, setGitOp] = useState(null)
           // 文件 diff 查看层：{ id, path, side, rev, loading, unified, untracked, truncated, error }
           const [gitDiff, setGitDiff] = useState(null)
           // ⟳ 整页刷新的代数：变更树 / 分支列表以它为 key，刷新即重挂、搜索与过滤归零
@@ -96,13 +114,19 @@
                 setGitPanel((g) => (g && g.id === pid ? { ...g, fetching: true } : g))
                 try {
                   const r = await post('/git-action', { id: pid, op: 'fetch' })
+                  if (!r || r.ok === false) {
+                    throw new Error(errorSummary((r && (r.error || r.out)) || t('git.unknownReason'), 240))
+                  }
                   const del = r && Array.isArray(r.deleted) && r.deleted.length
                     ? tf('git.prunedInfo', { list: r.deleted.slice(0, 3).join(', '), more: r.deleted.length > 3 ? tf('git.andMore', { n: r.deleted.length }) : '' })
                     : ''
                   await refreshGitDetail(pid)
                   setGitPanel((g) => (g && g.id === pid ? { ...g, fetching: false, info: del || g.info } : g))
-                } catch {
-                  setGitPanel((g) => (g && g.id === pid ? { ...g, fetching: false } : g))
+                } catch (e) {
+                  // 自动刷新远端失败不打扰操作，但必须让用户知道当前显示的是本地状态
+                  setGitPanel((g) => (g && g.id === pid
+                    ? { ...g, fetching: false, info: tf('git.autoFetchFail', { reason: errorSummary((e && e.message) || t('git.unknownReason'), 240) }) }
+                    : g))
                 }
               }
             } catch (e) {
@@ -116,6 +140,7 @@
             setSeq((s) => s + 1)
             setGitConfirm(null)
             setGitCommitDraft(null)
+            setGitBranchDraft(null)
             setGitDiff(null)
             const cached = mem.get(id)
             setGitPanel(cached
@@ -126,15 +151,15 @@
 
           // git 写操作：先预演拿命令，弹确认卡（与 run/build 同款交互）。
           // op 'update' 时 remote 由分支 upstream 推出（面板已有数据，服务端预演零 spawn）
-          const requestGitAction = async (op, branch, remote, msg) => {
+          const requestGitAction = async (op, branch, remote, msg, upstream) => {
             // 立即给出点击反馈：git 面板进入 cmdBusy，避免"没有反应"的观感
             setGitPanel((g) => (g && g.id === id ? { ...g, cmdBusy: op } : g))
             try {
-              const pv = await post('/git-action', { id, op, branch, remote, msg, preview: true })
-              setGitConfirm({ op, id, branch: branch || null, cmd: pv.cmd, cwd: pv.cwd, warn: pv.warn || null, msg: msg || null })
+              const pv = await post('/git-action', { id, op, branch, remote, msg, upstream, preview: true })
+              setGitConfirm({ op, id, branch: branch || null, upstream: upstream || null, cmd: pv.cmd, cwd: pv.cwd, warn: pv.warn || null, msg: msg || null })
             } catch (e) {
               console.error('[devctl] git preview failed:', e)
-              const text = `git ${op}: ${e.message}`
+              const text = `git ${op}: ${errorSummary(e && e.message, 600)}`
               notify({ error: text })
               // 错误同时显示在 git 面板里（git 面板会挡住底部 notice 条）
               setGitPanel((g) => (g && g.id === id ? { ...g, error: text } : g))
@@ -148,9 +173,11 @@
             if (!cur) return
             setGitConfirm(null)
             setBusy(`git:${cur.id}`)
+            setGitOp({ op: cur.op, startedAt: Date.now() })
             try {
               const r = await post('/git-action', {
                 id: cur.id, op: cur.op, branch: cur.branch || undefined,
+                upstream: cur.upstream || undefined,
                 force: force === true ? true : undefined,
                 msg: cur.msg || undefined,
               })
@@ -158,19 +185,20 @@
                 // 失败原因在 r.error（r.out 失败时为空）。必须同时写进 git 面板：
                 // git 面板是 inset:0 的覆盖层，会把面板底部的 notice 条整个挡住。
                 // 失败时也不刷新面板，保留错误现场
-                const reason = String(r.error || r.out || '').split('\n')[0].slice(0, 200) || t('git.unknownReason')
+                const raw = [r.error, r.out].filter(Boolean).join('\n')
+                const reason = errorSummary(raw, 600) || t('git.unknownReason')
                 const hint = cur.op === 'delete'
                   ? t('git.failHint.delete')
                   : cur.op === 'merge'
                     ? t('git.failHint.merge')
-                    : cur.op === 'commit'
+                    : cur.op === 'commit' || cur.op === 'commit-all'
                       ? t('git.failHint.commit')
                       : ''
                 const text = tf('git.opFail', { op: cur.op, reason: reason + hint })
                 notify({ error: text })
                 setGitPanel((g) => (g && g.id === cur.id ? { ...g, error: text } : g))
                 // merge 冲突恰恰需要看现场：静默刷新详情让冲突横幅/清单出现（错误信息仍在面板顶部）
-                if (cur.op === 'merge') {
+                if (cur.op === 'merge' || cur.op === 'commit-all') {
                   await refreshGitDetail(cur.id)
                   setGitPanel((g) => (g && g.id === cur.id ? { ...g, error: text } : g))
                 }
@@ -181,6 +209,10 @@
               const del = cur.op === 'fetch' && Array.isArray(r.deleted) && r.deleted.length
                 ? tf('git.prunedDone', { n: r.deleted.length, list: r.deleted.slice(0, 3).join(', '), more: r.deleted.length > 3 ? tf('git.andMore', { n: r.deleted.length }) : '' })
                 : ''
+              if ((cur.op === 'commit' || cur.op === 'commit-all') && cur.msg) {
+                clearGitCommitDraft(cur.id)
+                rememberCommitMessage(cur.msg)
+              }
               notify({ text: tf('git.opDone', { id: cur.id, op: cur.op })
                 + (del ? tf('git.opDoneExtra', { extra: del }) : '')
                 + (r.out ? tf('git.opDoneOut', { out: String(r.out).split('\n')[0].slice(0, 120) }) : '') })
@@ -190,11 +222,12 @@
               if (del) setGitPanel((g) => (g && g.id === cur.id ? { ...g, info: del } : g))
               await reloadProjects()       // Tier0 分支名也可能变了
             } catch (e) {
-              const text = tf('git.opFail', { op: cur.op, reason: e.message })
+              const text = tf('git.opFail', { op: cur.op, reason: errorSummary(e && e.message, 600) })
               notify({ error: text })
               setGitPanel((g) => (g && g.id === cur.id ? { ...g, error: text } : g))
             } finally {
               setBusy('')
+              setGitOp(null)
             }
           }
 
@@ -209,7 +242,7 @@
               const d = await call(`/git-diff?${q}`)
               setGitDiff((g) => (g && g.path === f.path && g.rev === (rev || null) ? { ...g, loading: false, ...d } : g))
             } catch (e) {
-              setGitDiff((g) => (g && g.path === f.path ? { ...g, loading: false, error: e.message } : g))
+              setGitDiff((g) => (g && g.path === f.path ? { ...g, loading: false, error: errorSummary(e && e.message, 600) } : g))
             }
           }
 
@@ -220,7 +253,7 @@
             try {
               const r = await post('/git-action', { id, op, paths })
               if (r.ok === false) {
-                const text = tf('git.opFail', { op, reason: String(r.error || '').split('\n')[0].slice(0, 160) })
+                const text = tf('git.opFail', { op, reason: errorSummary([r.error, r.out].filter(Boolean).join('\n'), 600) })
                 notify({ error: text })
                 setGitPanel((g) => (g ? { ...g, error: text, cmdBusy: null } : g))
                 return
@@ -229,7 +262,7 @@
               // 静默刷新：只替换 data，不重挂面板（高度不突变、不闪烁）
               await refreshGitDetail(id)
             } catch (e) {
-              const text = tf('git.opFail', { op, reason: e.message })
+              const text = tf('git.opFail', { op, reason: errorSummary(e && e.message, 600) })
               notify({ error: text })
               setGitPanel((g) => (g ? { ...g, error: text, cmdBusy: null } : g))
             }
@@ -247,10 +280,26 @@
           const isBusy = busy === `git:${id}`
           const cmdBusy = gitPanel.cmdBusy
           const allFiles = st && st.ok && st.files ? st.files : []
-          // hero 徽标口径 = 下方变更树口径：files 清单总数（含未跟踪），不再用 dirty（不含未跟踪），
-          // 否则顶部 ±15 和树里 16 变更文件 两个数字打架。提交按钮的待提交数同理取总数，不受树内状态过滤影响
-          const changedN = st && st.ok ? allFiles.length : dirty
-          const stagedN = allFiles.filter((f) => f.staged).length
+          // hero 徽标口径 = 下方变更树口径：按路径去重（MM / 冲突文件会在 staged、unstaged 两区各出现一次），
+          // 不再用 dirty（不含未跟踪），也不把双侧条目当两个文件。提交只算真正可提交的暂存文件（冲突解决前不可提交）。
+          const conflicts = st && st.ok ? (st.conflicts || 0) : 0
+          const changedN = st && st.ok ? uniqueFileCount(allFiles) : dirty
+          const stagedN = st && st.ok ? stagedForCommit(allFiles, conflicts, false).length : 0
+          const unstagedN = st && st.ok ? uniqueFileCount(allFiles.filter((f) => !f.staged)) : 0
+          const canCommit = stagedN > 0 || unstagedN > 0
+          const commitCount = stagedN > 0 ? stagedN : unstagedN
+          const fc = (st && st.ok && st.fileCounts) || {}
+          const breakdown = [
+            fc.modified ? `${fc.modified} ${t('git.f.modified')}` : null,
+            fc.added ? `${fc.added} ${t('git.f.added')}` : null,
+            fc.deleted ? `${fc.deleted} ${t('git.f.deleted')}` : null,
+            (fc.renamed || 0) + (fc.copied || 0) ? `${(fc.renamed || 0) + (fc.copied || 0)} ${t('git.f.renamed')}` : null,
+            fc.conflict ? `${fc.conflict} ${t('git.f.conflict')}` : null,
+            fc.untracked ? `${fc.untracked} ${t('git.f.untracked')}` : null,
+          ].filter(Boolean).join(' · ')
+          // 本地新分支没有 upstream 时 git status 不会给 ahead 数，但依然可以直接发布
+          const noUpstream = Boolean(st && st.ok && st.branch && !st.upstream)
+          const canPush = Boolean(ahead > 0 || noUpstream)
           const disabled = isBusy || Boolean(cmdBusy)
 
           // Esc 逐层退出：diff 抽屉 → 提交草稿 → 整个 git 面板（焦点在面板内任意子元素时冒泡到这里）
@@ -265,6 +314,7 @@
               ev.stopPropagation()
               if (gitDiff) setGitDiff(null)
               else if (gitCommitDraft) setGitCommitDraft(null)
+              else if (gitBranchDraft) setGitBranchDraft(null)
               else onBack()
             },
           },
@@ -294,7 +344,7 @@
                       [st && st.ok ? `${t('git.tracking')} ${st.upstream || t('git.noUpstream')}` : null,
                        changedN != null
                          ? changedN > 0 && st && st.ok
-                           ? `${changedN} ${t('git.files')}（${st.fileCounts.modified} ${t('git.f.modified')} · ${st.fileCounts.untracked} ${t('git.f.untracked')}${st.fileCounts.added ? ` · ${st.fileCounts.added} ${t('git.f.added')}` : ''}${st.fileCounts.deleted ? ` · ${st.fileCounts.deleted} ${t('git.f.deleted')}` : ''}）`
+                           ? `${changedN} ${t('git.files')}${breakdown ? `（${breakdown}）` : ''}`
                            : t('git.clean')
                          : null,
                        gitPanel.fetching ? t('git.syncing') : null].filter(Boolean).join(' · '))),
@@ -310,17 +360,19 @@
                       onClick: () => requestGitAction('pull'),
                     }, `⇣ ${t('git.pull')}${behind > 0 ? ` (${behind})` : ''}`),
                     h('button', {
-                      style: { ...(stagedN > 0 ? { ...styles.btn, ...styles.btnRun } : styles.btn), fontSize: 10, padding: '2px 8px' },
-                      disabled: disabled || !stagedN,
-                      title: stagedN > 0 ? `${t('git.commitTitle')}（${stagedN} ${t('git.staged')}）` : t('git.commitNudge'),
-                      onClick: () => setGitCommitDraft({ id, msg: '' }),
-                    }, `✎ ${t('git.commit')}${stagedN > 0 ? ` (${stagedN})` : ''}`),
+                      style: { ...(canCommit && conflicts === 0 ? { ...styles.btn, ...styles.btnRun } : styles.btn), fontSize: 10, padding: '2px 8px' },
+                      disabled: disabled || !canCommit || conflicts > 0,
+                      title: conflicts > 0 ? t('git.conflictFirst') : stagedN > 0 ? `${t('git.commitTitle')}（${stagedN} ${t('git.staged')}）` : unstagedN > 0 ? t('git.commitAllHint') : t('git.commitNudge'),
+                      onClick: () => setGitCommitDraft({ id, msg: loadGitCommitDraft(id) }),
+                    }, `✎ ${t('git.commit')}${commitCount > 0 ? ` (${commitCount})` : ''}`),
                     h('button', {
-                      style: { ...(ahead > 0 ? { ...styles.btn, ...styles.btnRun } : styles.btn), fontSize: 10, padding: '2px 8px' },
-                      disabled: disabled || !ahead,
-                      title: ahead > 0 ? t('git.pushTip') : t('git.aheadTip'),
+                      style: { ...(canPush ? { ...styles.btn, ...styles.btnRun } : styles.btn), fontSize: 10, padding: '2px 8px' },
+                      disabled: disabled || !canPush,
+                      title: noUpstream ? t('git.publishTip') : ahead > 0 ? t('git.pushTip') : t('git.aheadTip'),
                       onClick: () => requestGitAction('push'),
-                    }, `↑ ${t('git.push')}${ahead > 0 ? ` (${ahead})` : ''}`)))),
+                    }, `↑ ${noUpstream ? t('git.publish') : t('git.push')}${ahead > 0 ? ` (${ahead})` : ''}`)))),
+
+              gitOp ? h(GitOpIndicator, { op: gitOp.op, startedAt: gitOp.startedAt }) : null,
 
               // 冲突横幅：merge 撞冲突时 git 停在未合并状态，这里给出「放弃合并」出口
               st && st.ok && st.conflicts > 0
@@ -350,18 +402,19 @@
                         h('div', { className: 'devctl-skel', style: { height: 16, width: `${58 - i * 7}%` } }),
                         h('div', { className: 'devctl-skel', style: { height: 10, width: `${40 + i * 5}%`, opacity: 0.6 } }))))
                 : null,
-              gitPanel.error ? h('div', { style: { color: 'var(--dsw-alias-state-error-primary)', padding: '8px 0' } }, gitPanel.error) : null,
+              gitPanel.error ? h('div', { style: { color: 'var(--dsw-alias-state-error-primary)', padding: '8px 0', whiteSpace: 'pre-wrap', wordBreak: 'break-word' } }, gitPanel.error) : null,
               // fetch 后的一次性提示（本次清理了哪些远端已删分支）
               gitPanel.info ? h('div', { style: { ...styles.meta, color: 'var(--dsw-alias-state-warn-primary)', padding: '6px 0' } }, gitPanel.info) : null,
               st && !st.ok ? h('div', { style: { ...styles.meta, padding: '8px 0' } }, t('git.nonGit')) : null,
 
               h(BranchList, {
                 key: `branches-${seq}`, id, branches: br, cmdBusy, disabled, call, fetching: gitPanel.fetching,
-                onAction: requestGitAction, onOpenDiff: openGitDiff,
+                onAction: requestGitAction, onOpenDiff: openGitDiff, onNewBranch: () => setGitBranchDraft({ id }),
               }),
             ),
 
-            gitCommitDraft ? h(CommitDraftDrawer, { draft: gitCommitDraft, data: d, onClose: () => setGitCommitDraft(null), onSubmit: (msg) => { setGitCommitDraft(null); requestGitAction('commit', undefined, undefined, msg) } }) : null,
+            gitCommitDraft ? h(CommitDraftDrawer, { draft: gitCommitDraft, data: d, onClose: () => setGitCommitDraft(null), onSubmit: (msg, includeAll) => { setGitCommitDraft(null); requestGitAction(includeAll ? 'commit-all' : 'commit', undefined, undefined, msg) } }) : null,
+            gitBranchDraft ? h(NewBranchDrawer, { draft: gitBranchDraft, onClose: () => setGitBranchDraft(null), onSubmit: (name) => { setGitBranchDraft(null); requestGitAction('create', name) } }) : null,
             gitDiff ? h(GitDiffDrawer, { diff: gitDiff, absPath: d && d.absPath, notify, onClose: () => setGitDiff(null), onCloseAll: () => { setGitDiff(null); onBack() } }) : null,
             gitConfirm ? h(GitConfirmDrawer, { confirm: gitConfirm, onClose: () => setGitConfirm(null), onExecute: executeGitAction }) : null)
         }

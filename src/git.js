@@ -7,9 +7,10 @@
 //   Tier 0  readBranchFast   直读文件，随 /projects 热路径返回，只出分支名
 //   Tier 1  gitStatusDetail  单仓一次 spawn（~1s），点击项目 git 面板时才调，带缓存
 //   Tier 2  gitFetch/Pull/Switch 显式操作，面板走 CLI 执行（与终端同路径）
-import { existsSync, readFileSync, statSync } from 'node:fs'
-import { join, dirname, isAbsolute } from 'node:path'
+import { existsSync, readFileSync, lstatSync, realpathSync } from 'node:fs'
+import { join, dirname, isAbsolute, sep } from 'node:path'
 import { execFile } from 'node:child_process'
+import { isSafeBranch, normalizeRepoPath } from './validate.js'
 
 const GIT_TIMEOUT_MS = 30000
 
@@ -248,7 +249,9 @@ export function parseStatusSb(out) {
 export async function gitStatusDetail(absPath) {
   // -uall：未跟踪目录逐文件列出。默认的 -unormal 会把整个目录报成一条 "?? dir/"，
   // 面板的变更树就把它当成一个不可展开的"文件"，用户既看不到里面有什么，也暂存不了单个文件。
-  const r = await git(absPath, ['status', '-sb', '-uall'])
+  // -- .：项目可能是 monorepo 子目录。不带 pathspec 时 status 会把项目外的改动也列出来，
+  // 且路径是相对项目目录的 ../../root.txt，后续 normalizeRepoPath 会拒绝操作；统一限定到项目。
+  const r = await git(absPath, ['status', '-sb', '-uall', '--', '.'])
   if (!r.ok) return { ok: false, error: r.err || 'git status 失败' }
   return parseStatusSb(r.out)
 }
@@ -270,7 +273,9 @@ export function untrackedNumstat(absPath, files) {
     if (n >= UNTRACKED_STAT_MAX_FILES) break
     const abs = join(absPath, f.path)
     try {
-      if (statSync(abs).size > UNTRACKED_STAT_MAX_BYTES) continue
+      const st = lstatSync(abs)
+      // 不跟随符号链接：只统计项目内的普通文件，防止经由链接读到项目外内容
+      if (!st.isFile() || st.size > UNTRACKED_STAT_MAX_BYTES) continue
       const text = readFileSync(abs, 'utf8')
       if (text.includes('\0')) continue
       const add = text.length === 0 ? 0 : text.split('\n').length - (text.endsWith('\n') ? 1 : 0)
@@ -416,7 +421,8 @@ export async function gitPull(absPath) {
 }
 
 export async function gitSwitch(absPath, branch) {
-  return git(absPath, ['switch', branch], 60000)
+  if (!isSafeBranch(branch)) return { ok: false, out: '', err: 'invalid branch' }
+  return git(absPath, ['switch', branch.trim()], 60000)
 }
 
 /**
@@ -426,21 +432,42 @@ export async function gitSwitch(absPath, branch) {
  * 由面板上的「强制删除」按钮显式触发，普通删除永远走 -d。
  */
 export async function gitDeleteBranch(absPath, branch, force = false) {
-  return git(absPath, ['branch', force ? '-D' : '-d', branch], 60000)
+  if (!isSafeBranch(branch)) return { ok: false, out: '', err: 'invalid branch' }
+  return git(absPath, ['branch', force ? '-D' : '-d', branch.trim()], 60000)
 }
 
 /**
  * 不切分支，把某个非当前分支的本地 ref 快进到远端：
- *   git fetch <remote> <branch>:<branch>
+ *   git fetch <upstream-remote> <upstream-remote-ref>:refs/heads/<branch>
+ * （按该分支真实 upstream 解析；没有 upstream 时才退 origin 同名分支）
  * fetch 的 refspec 更新天然只做 fast-forward（非 ff 会拒绝，不会强推本地历史），
  * 且 git 自带保护：目标分支若已检出（checked out）会拒绝，防止改掉工作区。
  */
 export async function gitUpdateBranch(absPath, branch) {
-  const b = await gitBranches(absPath)
-  const target = b.ok ? b.local.find((x) => x.name === branch) : null
-  // 远端名取该分支 upstream 的前缀（origin/xxx → origin），取不到就退 origin
-  const remote = target && target.upstream ? target.upstream.split('/')[0] : 'origin'
-  return git(absPath, ['fetch', remote, `${branch}:${branch}`], 300000)
+  if (!isSafeBranch(branch)) return { ok: false, out: '', err: 'invalid branch' }
+  const name = branch.trim()
+  // 直接问 git 这个本地分支的 upstream 远端名与远端 ref。
+  // 不能假设远端分支与本地同名：例如本地 work 跟踪 origin/main，旧实现会去 fetch origin work:work。
+  const up = await git(absPath, [
+    'for-each-ref',
+    '--format=%(upstream:remotename)%09%(upstream:remoteref)',
+    `refs/heads/${name}`,
+  ], 15000)
+  if (!up.ok) return up
+  const line = up.out.split('\n').find(Boolean) || ''
+  const [remoteRaw = '', refRaw = ''] = line.split('\t')
+  let remote = remoteRaw.trim()
+  let remoteRef = refRaw.trim()
+  if (!remote || !remoteRef) {
+    // 没有 upstream：保留旧行为，尝试从 origin 的同名分支快进
+    remote = 'origin'
+    remoteRef = `refs/heads/${name}`
+  }
+  // 值来自本仓 git 配置，仍做防御：不能是选项或含控制字符
+  if (!remote || remote.startsWith('-') || /[\x00-\x1f\x7f]/.test(remote) || !remoteRef.startsWith('refs/')) {
+    return { ok: false, out: '', err: 'invalid upstream' }
+  }
+  return git(absPath, ['fetch', remote, `${remoteRef}:refs/heads/${name}`], 300000)
 }
 
 /**
@@ -449,7 +476,26 @@ export async function gitUpdateBranch(absPath, branch) {
  * 面板据 conflicts 徽标提示，可用 gitMergeAbort 放弃回到合并前。
  */
 export async function gitMerge(absPath, branch) {
-  return git(absPath, ['merge', '--no-edit', branch], 300000)
+  if (!isSafeBranch(branch)) return { ok: false, out: '', err: 'invalid branch' }
+  return git(absPath, ['merge', '--no-edit', branch.trim()], 300000)
+}
+
+/**
+ * 从当前 HEAD 新建并切换本地分支。个人轻量面板的常用路径：新建 → 提交 → 首次发布。
+ * 只创建 ref 与工作区切换，不删除/覆盖任何提交；同名分支由 git 自己拒绝。
+ */
+export async function gitCreateBranch(absPath, branch) {
+  if (!isSafeBranch(branch)) return { ok: false, out: '', err: 'invalid branch' }
+  return git(absPath, ['switch', '-c', branch.trim()], 60000)
+}
+
+/**
+ * 把本地分支关联到已有远端分支（只写本地 upstream 配置，不改提交/工作区）。
+ * upstream 形如 origin/feature/x，来自 git for-each-ref 的远端分支列表。
+ */
+export async function gitSetUpstream(absPath, branch, upstream) {
+  if (!isSafeBranch(branch) || !isSafeBranch(upstream)) return { ok: false, out: '', err: 'invalid branch' }
+  return git(absPath, ['branch', `--set-upstream-to=${upstream.trim()}`, branch.trim()], 60000)
 }
 
 /**
@@ -496,7 +542,8 @@ export function isSafeSha(sha) {
  */
 export async function gitCommitFiles(absPath, sha) {
   if (!isSafeSha(sha)) return { ok: false, error: 'invalid sha' }
-  const r = await git(absPath, ['show', '--numstat', '--format=', '--no-color', '--find-renames', '--first-parent', sha, '--'], 30000)
+  // --relative：只列当前项目范围内的文件，并统一为相对项目目录的路径（与 status / show 单文件同口径）
+  const r = await git(absPath, ['show', '--numstat', '--format=', '--no-color', '--find-renames', '--first-parent', '--relative', sha, '--'], 30000)
   if (!r.ok) return { ok: false, error: r.err }
   const files = Object.entries(parseNumstat(r.out)).map(([path, s]) => ({ path, add: s.add, del: s.del }))
   return { ok: true, files }
@@ -509,7 +556,7 @@ export async function gitCommitFiles(absPath, sha) {
  */
 export async function gitShowFile(absPath, sha, path) {
   if (!isSafeSha(sha)) return { ok: false, error: 'invalid sha' }
-  return git(absPath, ['show', '--no-color', '--unified=3', '--first-parent', sha, '--', path], 30000)
+  return git(absPath, ['show', '--no-color', '--unified=3', '--first-parent', '--relative', sha, '--', path], 30000)
 }
 
 /* ------------------------------ numstat：行数统计 ------------------------------ */
@@ -545,8 +592,9 @@ const NUMSTAT_MAX = 1000
 
 export async function gitNumstat(absPath) {
   const [w, s] = await Promise.all([
-    git(absPath, ['diff', '--numstat', '--find-renames'], 30000),
-    git(absPath, ['diff', '--cached', '--numstat', '--find-renames'], 30000),
+    // --relative：项目是 monorepo 子目录时，numstat 的路径必须与 status / UI / pathspec 同口径
+    git(absPath, ['diff', '--relative', '--numstat', '--find-renames'], 30000),
+    git(absPath, ['diff', '--cached', '--relative', '--numstat', '--find-renames'], 30000),
   ])
   const clip = (m) => {
     const keys = Object.keys(m)
@@ -568,7 +616,8 @@ export async function gitNumstat(absPath) {
  */
 export async function gitCommit(absPath, message, { all = false } = {}) {
   if (all) {
-    const add = await git(absPath, ['add', '-A'], 60000)
+    // 项目可能是 monorepo 子目录：-- . 限定在项目目录内，绝不把项目外的改动一起 add/commit
+    const add = await git(absPath, ['add', '-A', '--', '.'], 60000)
     if (!add.ok) return add
   }
   return git(absPath, ['commit', '-m', message], 60000)
@@ -593,11 +642,13 @@ export const gitCommandPreview = {
   fetch: (remote) => `git fetch --prune${remote ? ` ${remote}` : ''}`,
   pull: () => 'git pull --ff-only',
   switch: (branch) => `git switch ${branch}`,
+  create: (branch) => `git switch -c ${branch}`,
   update: (branch, remote = 'origin') => `git fetch ${remote} ${branch}:${branch}`,
   delete: (branch, force = false) => `git branch -${force ? 'D' : 'd'} ${branch}`,
   merge: (branch) => `git merge --no-edit ${branch}`,
   'merge-abort': () => 'git merge --abort',
-  commit: (message) => `git commit -m "${message}"`,
+  commit: (message, all = false) => `${all ? 'git add -A -- . && ' : ''}git commit -m "${message}"`,
+  upstream: (branch, upstream) => `git branch --set-upstream-to=${upstream} ${branch}`,
   'stage': (paths) => `git add -- ${paths.join(' ')}`,
   'unstage': (paths) => `git reset -q HEAD -- ${paths.join(' ')}`,
   push: () => 'git push',
@@ -614,18 +665,31 @@ const UNTRACKED_MAX_LINES = 1500
  * 由 core 提供（而不是宿主自己拼），保证 CLI 将来接同一能力时行为一致。
  */
 export async function gitDiffUntracked(absPath, path) {
-  const { readFileSync, statSync } = await import('node:fs')
-  const abs = join(absPath, path)
+  const rel = normalizeRepoPath(path)
+  const fail = (error) => ({ path, untracked: true, truncated: false, error })
+  if (!rel) return fail('只能查看项目内的普通文件')
+  const abs = join(absPath, rel)
   let text = ''
   try {
-    if (statSync(abs).size > UNTRACKED_MAX_BYTES) {
+    const st = lstatSync(abs)
+    if (st.isSymbolicLink() || !st.isFile()) return fail('只能查看项目内的普通文件')
+    if (st.size > UNTRACKED_MAX_BYTES) {
       return { path, untracked: true, truncated: true, unified: '(文件超过 100KB，不做全文展示；请用编辑器查看)' }
     }
+    // 真实路径必须仍在项目内（挡住中间目录是指向外部的符号链接）
+    const rootReal = realpathSync(absPath)
+    const fileReal = realpathSync(abs)
+    const rootPrefix = rootReal.endsWith(sep) ? rootReal : rootReal + sep
+    if (fileReal !== rootReal && !fileReal.startsWith(rootPrefix)) return fail('只能查看项目内的普通文件')
+    // 只允许 git 认可的未跟踪普通文件；已跟踪文件、ignored 文件、.git 元数据一律不读
+    const listed = await git(absPath, ['--literal-pathspecs', 'ls-files', '--others', '--exclude-standard', '-z', '--', rel], 15000)
+    if (!listed.ok || !listed.out.split('\0').includes(rel)) return fail('只能查看未跟踪文件')
     text = readFileSync(abs, 'utf8')
   } catch (e) {
     return { path, untracked: true, truncated: false, error: `读取失败: ${e.message}` }
   }
   const lines = text.split('\n')
+  if (lines.length && lines[lines.length - 1] === '') lines.pop()
   const truncated = lines.length > UNTRACKED_MAX_LINES
   return {
     path,
@@ -663,12 +727,15 @@ export async function gitSnapshot(absPath) {
 export const GIT_OP_SPECS = Object.freeze({
   fetch: { sub: 'fetch', warn: null },
   pull: { sub: 'pull', warn: null },
+  create: { sub: 'create', branch: true },
   switch: { sub: 'switch', branch: true },
   update: { sub: 'update', branch: true },
   delete: { sub: 'delete', branch: true, force: true },
   merge: { sub: 'merge', branch: true, warn: '把该分支合并进当前分支；如产生冲突，文件会标记为未合并状态（面板会出现「放弃合并」按钮）' },
   'merge-abort': { sub: 'abort', warn: '放弃进行中的合并，工作区与暂存区回到合并前状态' },
   commit: { sub: 'commit', msg: true, warn: '提交待提交区（已暂存）的变更；未暂存的改动保留在工作区' },
+  'commit-all': { sub: 'commit', msg: true, all: true, warn: '先把全部变更（含未跟踪文件）加入暂存区，再提交；工作区会被完整提交' },
+  upstream: { sub: 'upstream', branch: true, upstream: true, warn: '把本地分支关联到已有远端分支；只写本地 upstream 配置，不改提交与工作区' },
   push: { sub: 'push', warn: '把本地提交推送到远端（无 upstream 时自动 push -u origin 当前分支）' },
   stage: { sub: 'stage', paths: true },
   unstage: { sub: 'unstage', paths: true },

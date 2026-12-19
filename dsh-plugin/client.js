@@ -62,6 +62,21 @@ window.__ModuleLoader__.load({
       return fmt(Math.max(0, Math.round(ms / 1000)))
     }
 
+    /**
+     * 操作失败原因摘要：保留前几行关键信息（git 的错误 / hint 常在后续行），而不是只截第一行。
+     * 仍然限长，避免把整段 stderr 塞进 toast / 面板。
+     */
+    function errorSummary(input, max = 600) {
+      const raw = stripAnsi(String(input == null ? '' : input)).trim()
+      if (!raw) return ''
+      const lines = raw.split(/\r?\n/).map((l) => l.trimEnd()).filter((l) => l.trim())
+      let text = lines.slice(0, 4).join('\n')
+      if (!text) text = raw
+      if (lines.length > 4) text += '\n…'
+      if (text.length > max) text = text.slice(0, Math.max(1, max - 1)) + '…'
+      return text
+    }
+
     /** upstream `origin/feature/x` → 远端名；没有 upstream 时默认 origin */
     function remoteOf(b) {
       return b && b.upstream ? b.upstream.split('/')[0] : 'origin'
@@ -218,6 +233,37 @@ window.__ModuleLoader__.load({
       return stateFilter && stateFilter.size ? files.filter((f) => stateFilter.has(f.state)) : files
     }
 
+    /** 变更文件按路径过滤：纯客户端，只处理已加载的清单（<=300 条） */
+    function filterChangedFiles(files, query) {
+      const list = files || []
+      const q = String(query == null ? '' : query).trim().toLowerCase()
+      return q ? list.filter((f) => f && typeof f.path === 'string' && f.path.toLowerCase().includes(q)) : list
+    }
+
+    /** 变更文件数按路径去重：MM 文件会同时进 staged/unstaged 两区，但仍是同一个文件 */
+    function uniqueFileCount(files) {
+      const seen = new Set()
+      for (const f of files || []) if (f && typeof f.path === 'string') seen.add(f.path)
+      return seen.size
+    }
+
+    /**
+     * 可提交文件集合：冲突未解决时不可提交，MM 双侧条目只算一次。
+     * includeAll=true 表示“全部暂存并提交”模式：包含未暂存 / 未跟踪文件（等价 git add -A 后）。
+     */
+    function stagedForCommit(files, conflicts = 0, includeAll = false) {
+      if (conflicts > 0) return []
+      const seen = new Set()
+      const out = []
+      for (const f of files || []) {
+        if (!f || f.state === 'conflict' || seen.has(f.path)) continue
+        if (!includeAll && !f.staged) continue
+        seen.add(f.path)
+        out.push(f)
+      }
+      return out
+    }
+
     /** 本地分支展示列表：按搜索词过滤（大小写不敏感），当前分支置顶，其余按名排序 */
     function sortLocals(list, query) {
       const q = String(query || '').trim().toLowerCase()
@@ -234,28 +280,83 @@ window.__ModuleLoader__.load({
 
     /** 没有 upstream 的本地分支：远端到底有没有同名分支（origin/x ↔ x） */
     function hasRemoteTwin(remoteNames, name) {
-      return remoteNames.some((r) => r === name || r.endsWith(`/${name}`))
+      return Boolean(remoteTwin(remoteNames, name))
     }
 
-    /** unified diff 单行分类：hunk 段头 / 文件头 meta / 新增 / 删除 / 不渲染的 diff 头 / 上下文 */
-    function diffLineKind(l) {
-      if (l.startsWith('@@')) return 'hunk'
-      if (l.startsWith('+++') || l.startsWith('---')) return 'meta'
+    /** 找远端同名分支的完整 ref（优先 origin）；没有返回 null */
+    function remoteTwin(remoteNames, name) {
+      const list = remoteNames || []
+      return list.find((r) => r === `origin/${name}`)
+        || list.find((r) => r === name || r.endsWith(`/${name}`))
+        || null
+    }
+
+    /**
+     * unified diff 单行分类：hunk 段头 / 文件头 meta / 新增 / 删除 / 不渲染的 diff 头 / 上下文。
+     * state 可选：顺序解析时传入同一个 { inHunk }，避免把 hunk 内以 `+++ ` / `--- ` 开头的
+     * 增删内容误认成文件头（例如新增一行 `++ content` 的原始行是 `+++ content`）。
+     */
+    function diffLineKind(l, state) {
+      if (l.startsWith('diff ')) {
+        if (state) state.inHunk = false
+        return 'skip'
+      }
+      if (l.startsWith('@@')) {
+        if (state) state.inHunk = true
+        return 'hunk'
+      }
+      // 只有进入 hunk 之前（文件头区）的 `+++ ` / `--- ` 才是文件头
+      if (!(state && state.inHunk) && (l.startsWith('+++ ') || l.startsWith('--- '))) return 'meta'
       if (l.startsWith('+')) return 'add'
       if (l.startsWith('-')) return 'del'
-      if (l.startsWith('diff ') || l.startsWith('index ') || l.startsWith('\\')) return 'skip'
+      if (l.startsWith('index ') || l.startsWith('\\')) return 'skip'
       return 'ctx'
     }
 
-    /** 新增 / 删除行数（不含 +++ / --- 文件头） */
-    function diffCounts(unified) {
+    /** 顺序分类整段 unified diff（有状态，用于渲染与计数） */
+    function diffLineKinds(unified) {
+      const state = { inHunk: false }
+      return String(unified || '').split('\n').map((l) => diffLineKind(l, state))
+    }
+
+    /** 从已分类的 kinds 统计增删行数（避免再遍历 / 再分类一次） */
+    function diffCountsFromKinds(kinds) {
       let plus = 0, minus = 0
-      for (const l of String(unified || '').split('\n')) {
-        const k = diffLineKind(l)
+      for (const k of kinds || []) {
         if (k === 'add') plus++
         else if (k === 'del') minus++
       }
       return { plus, minus }
+    }
+
+    /**
+     * unified diff 的旧 / 新行号（与 lines/kinds 等长）：只给 hunk 内的内容行编号。
+     * 返回 null 的行（文件头 / hunk 头 / 提交说明等）不显示行号。
+     */
+    function diffLineNumbers(lines, kinds) {
+      const list = lines || []
+      const out = new Array(list.length).fill(null)
+      let oldNo = 0, newNo = 0, inHunk = false
+      for (let i = 0; i < list.length; i++) {
+        const l = list[i]
+        const k = kinds && kinds[i]
+        if (l.startsWith('diff ')) { inHunk = false; continue }
+        if (k === 'hunk') {
+          const m = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(l)
+          if (m) { oldNo = Number(m[1]); newNo = Number(m[2]); inHunk = true }
+          continue
+        }
+        if (!inHunk) continue
+        if (k === 'add') out[i] = { old: null, new: newNo++ }
+        else if (k === 'del') out[i] = { old: oldNo++, new: null }
+        else if (k === 'ctx' && l !== '') out[i] = { old: oldNo++, new: newNo++ }
+      }
+      return out
+    }
+
+    /** 新增 / 删除行数（不含 +++ / --- 文件头） */
+    function diffCounts(unified) {
+      return diffCountsFromKinds(diffLineKinds(unified))
     }
 
     /** /status 的 running 按项目任务表里的 kind 拆成 运行中 / 打包中 两类，并建 项目 → 实例 索引 */
@@ -280,12 +381,13 @@ window.__ModuleLoader__.load({
       }
       return { taskDefOf, runInstances, buildInstances, runningByProject, buildingByProject }
     }
-      return { ANSI_RE, GROUPS, PLATFORM_ORDER, NOT_A_PACKAGE, stripAnsi, groupOf, bareName, fmt, elapsedOf, remoteOf, matchesQuery, lastBuildByProject, taskGroups, verbOf, stopOutcome, taskText, buildTree, numstatOf, statOf, countTree, collectPaths, applyStateFilter, sortLocals, filterRemotes, hasRemoteTwin, diffLineKind, diffCounts, instanceIndex }
+      return { ANSI_RE, GROUPS, PLATFORM_ORDER, NOT_A_PACKAGE, stripAnsi, groupOf, bareName, fmt, elapsedOf, errorSummary, remoteOf, matchesQuery, lastBuildByProject, taskGroups, verbOf, stopOutcome, taskText, buildTree, numstatOf, statOf, countTree, collectPaths, applyStateFilter, filterChangedFiles, uniqueFileCount, stagedForCommit, sortLocals, filterRemotes, hasRemoteTwin, remoteTwin, diffLineKind, diffLineKinds, diffCountsFromKinds, diffLineNumbers, diffCounts, instanceIndex }
     })()
 /* __DEVCTL_LOGIC_END__ */
     // 面板纯逻辑（分组 / 时长 / 任务文案 / 搜索匹配 …）来自 client/logic.js，见上方生成块
     const {
       stripAnsi,
+      errorSummary,
       groupOf,
       GROUPS,
       fmt,
@@ -303,10 +405,17 @@ window.__ModuleLoader__.load({
       statOf,
       collectPaths,
       applyStateFilter,
+      filterChangedFiles,
+      uniqueFileCount,
+      stagedForCommit,
       sortLocals,
       filterRemotes,
       hasRemoteTwin,
+      remoteTwin,
       diffLineKind,
+      diffLineKinds,
+      diffLineNumbers,
+      diffCountsFromKinds,
       diffCounts,
     } = L
 
@@ -324,7 +433,6 @@ window.__ModuleLoader__.load({
     // 统一入口：有图标用图标（16px，与工作区文件面板一致），否则回退字符
     const fileTypeIcon = (name, size = 14) =>
       FileTypeIcon && classifyFileType ? h(FileTypeIcon, { kind: classifyFileType(name), size }) : null
-
     const API = '/devctl-api'
     let sessionReady = false
     async function ensureSession() {
@@ -556,6 +664,8 @@ window.__ModuleLoader__.load({
           'git.cleanHint': '没有待提交的变更，可直接拉取 / 推送同步远端',
           'git.historyTip': '点击展开 / 收起最近提交记录',
           'git.historyEmpty': '（没有提交记录）',
+          'git.loadMore': '加载更多',
+          'git.loadingMore': '加载中…',
           'git.noUpstream': '未跟踪远端',
           'git.tracking': '跟踪',
           'git.filterBy': '只看',
@@ -574,6 +684,7 @@ window.__ModuleLoader__.load({
           'git.confirm.fetch': '确认 fetch？',
           'git.confirm.pull': '确认 pull？',
           'git.confirm.switch': '确认切换分支？',
+          'git.confirm.create': '确认新建并切换分支？',
           'git.confirm.update': '确认快进该分支？',
           'git.confirm.delete': '确认删除本地分支？',
           'git.delete': '删除',
@@ -586,16 +697,25 @@ window.__ModuleLoader__.load({
           'git.update': '更新',
           'git.updateTip': '不切分支，把该分支快进到远端（git fetch，仅 fast-forward）',
           'git.searchBranch': '搜索分支…',
+          'git.fileFilterPh': '过滤变更文件…',
+          'git.filesNoMatch': '没有匹配的变更文件',
           'git.untracked': '未跟踪',
           'git.aheadTip': '本地领先远端',
           'git.behindTip': '本地落后远端，可 pull',
           'git.switchTo': '切换到 ',
+          'git.newBranch': '新建分支',
+          'git.newBranchTip': '从当前 HEAD 新建并切换本地分支',
+          'git.newBranchHint': '从当前 HEAD 新建并切换到新分支，不会改动工作区内容',
+          'git.newBranchPh': '新分支名，例如 feature/login',
+          'git.newBranchNext': '下一步',
           'git.trackCreate': '创建本地跟踪分支 ',
           'git.vsBase': '相对',
           'git.baseBehind': '落后',
           'git.baseAhead': '超前',
           'git.notTracking': '未跟踪',
           'git.notTrackingTip': '远端已有同名分支，但本地没设置 upstream；可执行 git branch --set-upstream-to 关联',
+          'git.trackUpstream': '关联远端',
+          'git.trackUpstreamTip': '关联到远端分支 {remote}（只写 upstream 配置，不改文件）',
           'git.noRemote': '无远端',
           'git.noRemoteTip': '远端当前没有同名分支：可能从未推送，也可能已在远端删除',
           'git.merge': '合并',
@@ -619,9 +739,17 @@ window.__ModuleLoader__.load({
           'git.f.untracked': '未跟踪',
           'git.commit': '提交',
           'git.commitTitle': '提交本地变更',
+          'git.commitAll': '全部暂存并提交',
+          'git.commitAllHint': '将先暂存全部变更（包含未跟踪文件），再提交',
+          'git.commitAllSwitch': '全部暂存并提交（另有 {n} 个未暂存文件）',
+          'git.commitStagedOnly': '改为只提交已暂存',
+          'git.stagedListLabel': '将提交的文件',
+          'git.recentMessages': '最近提交信息',
           'git.commitMsgPh': '提交信息（必填，≤500 字符）…',
           'git.commitNudge': '先把文件加入待提交区（点变更区的 +）',
           'git.confirm.commit': '确认提交？',
+          'git.confirm.commit-all': '确认全部暂存并提交？',
+          'git.confirm.upstream': '确认关联远端分支？',
           'git.commitMsgLabel': '提交信息',
           'git.staged': '待提交',
           'git.unstaged': '变更',
@@ -637,6 +765,9 @@ window.__ModuleLoader__.load({
           'git.stageConflictTip': '标记冲突已解决并加入待提交区（git add）',
           'git.push': '推送',
           'git.pushTip': '推送到远端（无 upstream 时自动 -u origin 当前分支）',
+          'git.publish': '发布分支',
+          'git.publishTip': '本地分支尚无 upstream：发布到 origin 并建立跟踪关系',
+          'git.conflictFirst': '存在未解决的合并冲突：先解决冲突并暂存，再提交',
           'git.confirm.push': '确认推送？',
           'git.logFail': 'git log 失败: {msg}',
           'git.showFail': 'git show 失败: {msg}',
@@ -649,6 +780,8 @@ window.__ModuleLoader__.load({
           'git.binStat': '二进制文件，无行数统计',
           'git.fileStat': '新增 {add} 行 / 删除 {del} 行',
           'git.syncing': '⟳ 同步远端中…',
+          'git.opRunning': '正在执行 git {op}… 已用 {seconds}s',
+          'git.autoFetchFail': '自动刷新远端失败（当前显示本地状态）：{reason}',
           'git.prunedInfo': '远端已删分支已清理：{list}{more}',
           'git.prunedDone': '清理了 {n} 个远端已删分支：{list}{more}',
           'git.andMore': ' 等 {n} 个',
@@ -754,6 +887,8 @@ window.__ModuleLoader__.load({
           'git.cleanHint': 'no pending changes; pull / push to sync with remote',
           'git.historyTip': 'click to expand / collapse recent commits',
           'git.historyEmpty': '(no commits)',
+          'git.loadMore': 'Load more',
+          'git.loadingMore': 'Loading…',
           'git.noUpstream': 'no upstream',
           'git.tracking': 'tracking',
           'git.filterBy': 'Show only',
@@ -772,6 +907,7 @@ window.__ModuleLoader__.load({
           'git.confirm.fetch': 'Fetch this repo?',
           'git.confirm.pull': 'Pull this repo?',
           'git.confirm.switch': 'Switch branch?',
+          'git.confirm.create': 'Create and switch to this branch?',
           'git.confirm.update': 'Fast-forward this branch?',
           'git.confirm.delete': 'Delete this local branch?',
           'git.delete': 'Delete',
@@ -784,16 +920,25 @@ window.__ModuleLoader__.load({
           'git.update': 'update',
           'git.updateTip': 'fast-forward this branch to its remote without switching (git fetch, ff only)',
           'git.searchBranch': 'Search branches…',
+          'git.fileFilterPh': 'Filter changed files…',
+          'git.filesNoMatch': 'No matching changed files',
           'git.untracked': 'untracked',
           'git.aheadTip': 'ahead of upstream',
           'git.behindTip': 'behind upstream, pull to update',
           'git.switchTo': 'Switch to ',
+          'git.newBranch': 'New branch',
+          'git.newBranchTip': 'Create and switch to a new branch from HEAD',
+          'git.newBranchHint': 'Create and switch to a new branch from the current HEAD; working tree is untouched',
+          'git.newBranchPh': 'New branch name, e.g. feature/login',
+          'git.newBranchNext': 'Next',
           'git.trackCreate': 'Create tracking branch ',
           'git.vsBase': 'vs',
           'git.baseBehind': 'behind',
           'git.baseAhead': 'ahead',
           'git.notTracking': 'not tracking',
           'git.notTrackingTip': 'the remote already has this branch, but locally no upstream is set; run git branch --set-upstream-to',
+          'git.trackUpstream': 'Track remote',
+          'git.trackUpstreamTip': 'Track {remote} (writes upstream config only, no files changed)',
           'git.noRemote': 'no remote',
           'git.noRemoteTip': 'no same-named branch on the remote now: it may never have been pushed, or was deleted there',
           'git.merge': 'merge',
@@ -817,9 +962,17 @@ window.__ModuleLoader__.load({
           'git.f.untracked': 'untracked',
           'git.commit': 'Commit',
           'git.commitTitle': 'Commit local changes',
+          'git.commitAll': 'Stage all & commit',
+          'git.commitAllHint': 'All changes (including untracked files) will be staged first, then committed',
+          'git.commitAllSwitch': 'Stage all & commit ({n} unstaged files too)',
+          'git.commitStagedOnly': 'Commit staged only',
+          'git.stagedListLabel': 'Files to commit',
+          'git.recentMessages': 'Recent messages',
           'git.commitMsgPh': 'Commit message (required, ≤500 chars)…',
           'git.commitNudge': 'stage files first (click + in Changes)',
           'git.confirm.commit': 'Commit these changes?',
+          'git.confirm.commit-all': 'Stage all and commit?',
+          'git.confirm.upstream': 'Set upstream branch?',
           'git.commitMsgLabel': 'Message',
           'git.staged': 'Staged',
           'git.unstaged': 'Changes',
@@ -835,6 +988,9 @@ window.__ModuleLoader__.load({
           'git.stageConflictTip': 'mark conflict resolved and stage (git add)',
           'git.push': 'Push',
           'git.pushTip': 'push to remote (-u origin <branch> when no upstream)',
+          'git.publish': 'Publish',
+          'git.publishTip': 'This branch has no upstream yet: publish it to origin and set tracking',
+          'git.conflictFirst': 'Unresolved merge conflicts: resolve and stage them before committing',
           'git.confirm.push': 'Push to remote?',
           'git.logFail': 'git log failed: {msg}',
           'git.showFail': 'git show failed: {msg}',
@@ -847,6 +1003,8 @@ window.__ModuleLoader__.load({
           'git.binStat': 'Binary file, no line stats',
           'git.fileStat': '{add} lines added / {del} lines deleted',
           'git.syncing': '⟳ Syncing remote…',
+          'git.opRunning': 'Running git {op}… {seconds}s elapsed',
+          'git.autoFetchFail': 'Auto remote refresh failed (showing local state): {reason}',
           'git.prunedInfo': 'Pruned deleted remote branches: {list}{more}',
           'git.prunedDone': 'Pruned {n} deleted remote branches: {list}{more}',
           'git.andMore': ' and {n} more',
@@ -887,7 +1045,6 @@ window.__ModuleLoader__.load({
         // 带占位符的文案：tf('projectCount', { n }) 把 {n} 换成实参；缺失的占位符原样保留，便于一眼看出漏传
         const tf = (key, params) =>
           String(t(key)).replace(/\{(\w+)\}/g, (m, k) => (params && params[k] != null ? String(params[k]) : m))
-
         // 入口胶囊（DevctlDockEntry）挂宿主底部状态行，样式走 CHIP_CSS 的 .devctl-dock-pill；
         // 下面这份 styles 是面板本体（Panel）的内联样式表，纯字面量、不依赖 Panel 状态
         const styles = {
@@ -1887,6 +2044,20 @@ window.__ModuleLoader__.load({
           return null
         }
 
+        // 长操作计时：只在本组件内每秒 tick，父面板不因计时重绘；卸载即清定时器。
+        // 只在 fetch/pull/push/commit 等显式写操作执行期间存在，不新增请求也不轮询服务端。
+        function GitOpIndicator({ op, startedAt }) {
+          const [, setTick] = useState(0)
+          useEffect(() => {
+            const timer = setInterval(() => setTick((x) => x + 1), 1000)
+            return () => clearInterval(timer)
+          }, [])
+          const seconds = Math.max(0, Math.floor((Date.now() - startedAt) / 1000))
+          const label = op === 'commit-all' ? t('git.commitAll') : op === 'upstream' ? t('git.trackUpstream') : op
+          return h('div', { style: { ...styles.meta, color: 'var(--dsw-alias-state-warn-primary)', padding: '4px 0' } },
+            tf('git.opRunning', { op: label, seconds }))
+        }
+
         // Git 面板：挂载即按需拉 git-detail（内存缓存先渲染再静默刷新）并后台 fetch 一次；
         // 写操作一律 预演 → 确认抽屉 → 执行 → 静默刷新；变更树 / 分支列表 / 三个 git 抽屉是子组件
         function GitPanel({ id, mem, gitBranches, gitKnown, api, shell, onKnown, onBack }) {
@@ -1902,6 +2073,10 @@ window.__ModuleLoader__.load({
           const [gitConfirm, setGitConfirm] = useState(null)
           // commit 起草层：{ id, msg } —— 提交信息必须用户显式输入，面板不做任何自动提交
           const [gitCommitDraft, setGitCommitDraft] = useState(null)
+          // 新建分支输入层：{ id } —— 只收分支名，提交后复用统一的预演/确认/执行链路
+          const [gitBranchDraft, setGitBranchDraft] = useState(null)
+          // 当前正在执行的写操作：{ op, startedAt }；计时放在独立子组件里，不带动整块面板每秒重绘
+          const [gitOp, setGitOp] = useState(null)
           // 文件 diff 查看层：{ id, path, side, rev, loading, unified, untracked, truncated, error }
           const [gitDiff, setGitDiff] = useState(null)
           // ⟳ 整页刷新的代数：变更树 / 分支列表以它为 key，刷新即重挂、搜索与过滤归零
@@ -1932,13 +2107,19 @@ window.__ModuleLoader__.load({
                 setGitPanel((g) => (g && g.id === pid ? { ...g, fetching: true } : g))
                 try {
                   const r = await post('/git-action', { id: pid, op: 'fetch' })
+                  if (!r || r.ok === false) {
+                    throw new Error(errorSummary((r && (r.error || r.out)) || t('git.unknownReason'), 240))
+                  }
                   const del = r && Array.isArray(r.deleted) && r.deleted.length
                     ? tf('git.prunedInfo', { list: r.deleted.slice(0, 3).join(', '), more: r.deleted.length > 3 ? tf('git.andMore', { n: r.deleted.length }) : '' })
                     : ''
                   await refreshGitDetail(pid)
                   setGitPanel((g) => (g && g.id === pid ? { ...g, fetching: false, info: del || g.info } : g))
-                } catch {
-                  setGitPanel((g) => (g && g.id === pid ? { ...g, fetching: false } : g))
+                } catch (e) {
+                  // 自动刷新远端失败不打扰操作，但必须让用户知道当前显示的是本地状态
+                  setGitPanel((g) => (g && g.id === pid
+                    ? { ...g, fetching: false, info: tf('git.autoFetchFail', { reason: errorSummary((e && e.message) || t('git.unknownReason'), 240) }) }
+                    : g))
                 }
               }
             } catch (e) {
@@ -1952,6 +2133,7 @@ window.__ModuleLoader__.load({
             setSeq((s) => s + 1)
             setGitConfirm(null)
             setGitCommitDraft(null)
+            setGitBranchDraft(null)
             setGitDiff(null)
             const cached = mem.get(id)
             setGitPanel(cached
@@ -1962,15 +2144,15 @@ window.__ModuleLoader__.load({
 
           // git 写操作：先预演拿命令，弹确认卡（与 run/build 同款交互）。
           // op 'update' 时 remote 由分支 upstream 推出（面板已有数据，服务端预演零 spawn）
-          const requestGitAction = async (op, branch, remote, msg) => {
+          const requestGitAction = async (op, branch, remote, msg, upstream) => {
             // 立即给出点击反馈：git 面板进入 cmdBusy，避免"没有反应"的观感
             setGitPanel((g) => (g && g.id === id ? { ...g, cmdBusy: op } : g))
             try {
-              const pv = await post('/git-action', { id, op, branch, remote, msg, preview: true })
-              setGitConfirm({ op, id, branch: branch || null, cmd: pv.cmd, cwd: pv.cwd, warn: pv.warn || null, msg: msg || null })
+              const pv = await post('/git-action', { id, op, branch, remote, msg, upstream, preview: true })
+              setGitConfirm({ op, id, branch: branch || null, upstream: upstream || null, cmd: pv.cmd, cwd: pv.cwd, warn: pv.warn || null, msg: msg || null })
             } catch (e) {
               console.error('[devctl] git preview failed:', e)
-              const text = `git ${op}: ${e.message}`
+              const text = `git ${op}: ${errorSummary(e && e.message, 600)}`
               notify({ error: text })
               // 错误同时显示在 git 面板里（git 面板会挡住底部 notice 条）
               setGitPanel((g) => (g && g.id === id ? { ...g, error: text } : g))
@@ -1984,9 +2166,11 @@ window.__ModuleLoader__.load({
             if (!cur) return
             setGitConfirm(null)
             setBusy(`git:${cur.id}`)
+            setGitOp({ op: cur.op, startedAt: Date.now() })
             try {
               const r = await post('/git-action', {
                 id: cur.id, op: cur.op, branch: cur.branch || undefined,
+                upstream: cur.upstream || undefined,
                 force: force === true ? true : undefined,
                 msg: cur.msg || undefined,
               })
@@ -1994,19 +2178,20 @@ window.__ModuleLoader__.load({
                 // 失败原因在 r.error（r.out 失败时为空）。必须同时写进 git 面板：
                 // git 面板是 inset:0 的覆盖层，会把面板底部的 notice 条整个挡住。
                 // 失败时也不刷新面板，保留错误现场
-                const reason = String(r.error || r.out || '').split('\n')[0].slice(0, 200) || t('git.unknownReason')
+                const raw = [r.error, r.out].filter(Boolean).join('\n')
+                const reason = errorSummary(raw, 600) || t('git.unknownReason')
                 const hint = cur.op === 'delete'
                   ? t('git.failHint.delete')
                   : cur.op === 'merge'
                     ? t('git.failHint.merge')
-                    : cur.op === 'commit'
+                    : cur.op === 'commit' || cur.op === 'commit-all'
                       ? t('git.failHint.commit')
                       : ''
                 const text = tf('git.opFail', { op: cur.op, reason: reason + hint })
                 notify({ error: text })
                 setGitPanel((g) => (g && g.id === cur.id ? { ...g, error: text } : g))
                 // merge 冲突恰恰需要看现场：静默刷新详情让冲突横幅/清单出现（错误信息仍在面板顶部）
-                if (cur.op === 'merge') {
+                if (cur.op === 'merge' || cur.op === 'commit-all') {
                   await refreshGitDetail(cur.id)
                   setGitPanel((g) => (g && g.id === cur.id ? { ...g, error: text } : g))
                 }
@@ -2017,6 +2202,10 @@ window.__ModuleLoader__.load({
               const del = cur.op === 'fetch' && Array.isArray(r.deleted) && r.deleted.length
                 ? tf('git.prunedDone', { n: r.deleted.length, list: r.deleted.slice(0, 3).join(', '), more: r.deleted.length > 3 ? tf('git.andMore', { n: r.deleted.length }) : '' })
                 : ''
+              if ((cur.op === 'commit' || cur.op === 'commit-all') && cur.msg) {
+                clearGitCommitDraft(cur.id)
+                rememberCommitMessage(cur.msg)
+              }
               notify({ text: tf('git.opDone', { id: cur.id, op: cur.op })
                 + (del ? tf('git.opDoneExtra', { extra: del }) : '')
                 + (r.out ? tf('git.opDoneOut', { out: String(r.out).split('\n')[0].slice(0, 120) }) : '') })
@@ -2026,11 +2215,12 @@ window.__ModuleLoader__.load({
               if (del) setGitPanel((g) => (g && g.id === cur.id ? { ...g, info: del } : g))
               await reloadProjects()       // Tier0 分支名也可能变了
             } catch (e) {
-              const text = tf('git.opFail', { op: cur.op, reason: e.message })
+              const text = tf('git.opFail', { op: cur.op, reason: errorSummary(e && e.message, 600) })
               notify({ error: text })
               setGitPanel((g) => (g && g.id === cur.id ? { ...g, error: text } : g))
             } finally {
               setBusy('')
+              setGitOp(null)
             }
           }
 
@@ -2045,7 +2235,7 @@ window.__ModuleLoader__.load({
               const d = await call(`/git-diff?${q}`)
               setGitDiff((g) => (g && g.path === f.path && g.rev === (rev || null) ? { ...g, loading: false, ...d } : g))
             } catch (e) {
-              setGitDiff((g) => (g && g.path === f.path ? { ...g, loading: false, error: e.message } : g))
+              setGitDiff((g) => (g && g.path === f.path ? { ...g, loading: false, error: errorSummary(e && e.message, 600) } : g))
             }
           }
 
@@ -2056,7 +2246,7 @@ window.__ModuleLoader__.load({
             try {
               const r = await post('/git-action', { id, op, paths })
               if (r.ok === false) {
-                const text = tf('git.opFail', { op, reason: String(r.error || '').split('\n')[0].slice(0, 160) })
+                const text = tf('git.opFail', { op, reason: errorSummary([r.error, r.out].filter(Boolean).join('\n'), 600) })
                 notify({ error: text })
                 setGitPanel((g) => (g ? { ...g, error: text, cmdBusy: null } : g))
                 return
@@ -2065,7 +2255,7 @@ window.__ModuleLoader__.load({
               // 静默刷新：只替换 data，不重挂面板（高度不突变、不闪烁）
               await refreshGitDetail(id)
             } catch (e) {
-              const text = tf('git.opFail', { op, reason: e.message })
+              const text = tf('git.opFail', { op, reason: errorSummary(e && e.message, 600) })
               notify({ error: text })
               setGitPanel((g) => (g ? { ...g, error: text, cmdBusy: null } : g))
             }
@@ -2083,10 +2273,26 @@ window.__ModuleLoader__.load({
           const isBusy = busy === `git:${id}`
           const cmdBusy = gitPanel.cmdBusy
           const allFiles = st && st.ok && st.files ? st.files : []
-          // hero 徽标口径 = 下方变更树口径：files 清单总数（含未跟踪），不再用 dirty（不含未跟踪），
-          // 否则顶部 ±15 和树里 16 变更文件 两个数字打架。提交按钮的待提交数同理取总数，不受树内状态过滤影响
-          const changedN = st && st.ok ? allFiles.length : dirty
-          const stagedN = allFiles.filter((f) => f.staged).length
+          // hero 徽标口径 = 下方变更树口径：按路径去重（MM / 冲突文件会在 staged、unstaged 两区各出现一次），
+          // 不再用 dirty（不含未跟踪），也不把双侧条目当两个文件。提交只算真正可提交的暂存文件（冲突解决前不可提交）。
+          const conflicts = st && st.ok ? (st.conflicts || 0) : 0
+          const changedN = st && st.ok ? uniqueFileCount(allFiles) : dirty
+          const stagedN = st && st.ok ? stagedForCommit(allFiles, conflicts, false).length : 0
+          const unstagedN = st && st.ok ? uniqueFileCount(allFiles.filter((f) => !f.staged)) : 0
+          const canCommit = stagedN > 0 || unstagedN > 0
+          const commitCount = stagedN > 0 ? stagedN : unstagedN
+          const fc = (st && st.ok && st.fileCounts) || {}
+          const breakdown = [
+            fc.modified ? `${fc.modified} ${t('git.f.modified')}` : null,
+            fc.added ? `${fc.added} ${t('git.f.added')}` : null,
+            fc.deleted ? `${fc.deleted} ${t('git.f.deleted')}` : null,
+            (fc.renamed || 0) + (fc.copied || 0) ? `${(fc.renamed || 0) + (fc.copied || 0)} ${t('git.f.renamed')}` : null,
+            fc.conflict ? `${fc.conflict} ${t('git.f.conflict')}` : null,
+            fc.untracked ? `${fc.untracked} ${t('git.f.untracked')}` : null,
+          ].filter(Boolean).join(' · ')
+          // 本地新分支没有 upstream 时 git status 不会给 ahead 数，但依然可以直接发布
+          const noUpstream = Boolean(st && st.ok && st.branch && !st.upstream)
+          const canPush = Boolean(ahead > 0 || noUpstream)
           const disabled = isBusy || Boolean(cmdBusy)
 
           // Esc 逐层退出：diff 抽屉 → 提交草稿 → 整个 git 面板（焦点在面板内任意子元素时冒泡到这里）
@@ -2101,6 +2307,7 @@ window.__ModuleLoader__.load({
               ev.stopPropagation()
               if (gitDiff) setGitDiff(null)
               else if (gitCommitDraft) setGitCommitDraft(null)
+              else if (gitBranchDraft) setGitBranchDraft(null)
               else onBack()
             },
           },
@@ -2130,7 +2337,7 @@ window.__ModuleLoader__.load({
                       [st && st.ok ? `${t('git.tracking')} ${st.upstream || t('git.noUpstream')}` : null,
                        changedN != null
                          ? changedN > 0 && st && st.ok
-                           ? `${changedN} ${t('git.files')}（${st.fileCounts.modified} ${t('git.f.modified')} · ${st.fileCounts.untracked} ${t('git.f.untracked')}${st.fileCounts.added ? ` · ${st.fileCounts.added} ${t('git.f.added')}` : ''}${st.fileCounts.deleted ? ` · ${st.fileCounts.deleted} ${t('git.f.deleted')}` : ''}）`
+                           ? `${changedN} ${t('git.files')}${breakdown ? `（${breakdown}）` : ''}`
                            : t('git.clean')
                          : null,
                        gitPanel.fetching ? t('git.syncing') : null].filter(Boolean).join(' · '))),
@@ -2146,17 +2353,19 @@ window.__ModuleLoader__.load({
                       onClick: () => requestGitAction('pull'),
                     }, `⇣ ${t('git.pull')}${behind > 0 ? ` (${behind})` : ''}`),
                     h('button', {
-                      style: { ...(stagedN > 0 ? { ...styles.btn, ...styles.btnRun } : styles.btn), fontSize: 10, padding: '2px 8px' },
-                      disabled: disabled || !stagedN,
-                      title: stagedN > 0 ? `${t('git.commitTitle')}（${stagedN} ${t('git.staged')}）` : t('git.commitNudge'),
-                      onClick: () => setGitCommitDraft({ id, msg: '' }),
-                    }, `✎ ${t('git.commit')}${stagedN > 0 ? ` (${stagedN})` : ''}`),
+                      style: { ...(canCommit && conflicts === 0 ? { ...styles.btn, ...styles.btnRun } : styles.btn), fontSize: 10, padding: '2px 8px' },
+                      disabled: disabled || !canCommit || conflicts > 0,
+                      title: conflicts > 0 ? t('git.conflictFirst') : stagedN > 0 ? `${t('git.commitTitle')}（${stagedN} ${t('git.staged')}）` : unstagedN > 0 ? t('git.commitAllHint') : t('git.commitNudge'),
+                      onClick: () => setGitCommitDraft({ id, msg: loadGitCommitDraft(id) }),
+                    }, `✎ ${t('git.commit')}${commitCount > 0 ? ` (${commitCount})` : ''}`),
                     h('button', {
-                      style: { ...(ahead > 0 ? { ...styles.btn, ...styles.btnRun } : styles.btn), fontSize: 10, padding: '2px 8px' },
-                      disabled: disabled || !ahead,
-                      title: ahead > 0 ? t('git.pushTip') : t('git.aheadTip'),
+                      style: { ...(canPush ? { ...styles.btn, ...styles.btnRun } : styles.btn), fontSize: 10, padding: '2px 8px' },
+                      disabled: disabled || !canPush,
+                      title: noUpstream ? t('git.publishTip') : ahead > 0 ? t('git.pushTip') : t('git.aheadTip'),
                       onClick: () => requestGitAction('push'),
-                    }, `↑ ${t('git.push')}${ahead > 0 ? ` (${ahead})` : ''}`)))),
+                    }, `↑ ${noUpstream ? t('git.publish') : t('git.push')}${ahead > 0 ? ` (${ahead})` : ''}`)))),
+
+              gitOp ? h(GitOpIndicator, { op: gitOp.op, startedAt: gitOp.startedAt }) : null,
 
               // 冲突横幅：merge 撞冲突时 git 停在未合并状态，这里给出「放弃合并」出口
               st && st.ok && st.conflicts > 0
@@ -2186,18 +2395,19 @@ window.__ModuleLoader__.load({
                         h('div', { className: 'devctl-skel', style: { height: 16, width: `${58 - i * 7}%` } }),
                         h('div', { className: 'devctl-skel', style: { height: 10, width: `${40 + i * 5}%`, opacity: 0.6 } }))))
                 : null,
-              gitPanel.error ? h('div', { style: { color: 'var(--dsw-alias-state-error-primary)', padding: '8px 0' } }, gitPanel.error) : null,
+              gitPanel.error ? h('div', { style: { color: 'var(--dsw-alias-state-error-primary)', padding: '8px 0', whiteSpace: 'pre-wrap', wordBreak: 'break-word' } }, gitPanel.error) : null,
               // fetch 后的一次性提示（本次清理了哪些远端已删分支）
               gitPanel.info ? h('div', { style: { ...styles.meta, color: 'var(--dsw-alias-state-warn-primary)', padding: '6px 0' } }, gitPanel.info) : null,
               st && !st.ok ? h('div', { style: { ...styles.meta, padding: '8px 0' } }, t('git.nonGit')) : null,
 
               h(BranchList, {
                 key: `branches-${seq}`, id, branches: br, cmdBusy, disabled, call, fetching: gitPanel.fetching,
-                onAction: requestGitAction, onOpenDiff: openGitDiff,
+                onAction: requestGitAction, onOpenDiff: openGitDiff, onNewBranch: () => setGitBranchDraft({ id }),
               }),
             ),
 
-            gitCommitDraft ? h(CommitDraftDrawer, { draft: gitCommitDraft, data: d, onClose: () => setGitCommitDraft(null), onSubmit: (msg) => { setGitCommitDraft(null); requestGitAction('commit', undefined, undefined, msg) } }) : null,
+            gitCommitDraft ? h(CommitDraftDrawer, { draft: gitCommitDraft, data: d, onClose: () => setGitCommitDraft(null), onSubmit: (msg, includeAll) => { setGitCommitDraft(null); requestGitAction(includeAll ? 'commit-all' : 'commit', undefined, undefined, msg) } }) : null,
+            gitBranchDraft ? h(NewBranchDrawer, { draft: gitBranchDraft, onClose: () => setGitBranchDraft(null), onSubmit: (name) => { setGitBranchDraft(null); requestGitAction('create', name) } }) : null,
             gitDiff ? h(GitDiffDrawer, { diff: gitDiff, absPath: d && d.absPath, notify, onClose: () => setGitDiff(null), onCloseAll: () => { setGitDiff(null); onBack() } }) : null,
             gitConfirm ? h(GitConfirmDrawer, { confirm: gitConfirm, onClose: () => setGitConfirm(null), onExecute: executeGitAction }) : null)
         }
@@ -2211,6 +2421,8 @@ window.__ModuleLoader__.load({
           const [showFiles, setShowFiles] = useState(null)
           // 按状态过滤（点 chip 或文件行的状态字母切换；空 = 不过滤）
           const [stateFilter, setStateFilter] = useState(() => new Set())
+          // 文件名过滤：只过滤当前已加载的 ≤300 条清单，纯客户端 O(n)，不新增请求 / git 调用
+          const [fileQuery, setFileQuery] = useState('')
           // 目录折叠状态（Set<目录全路径>）
           const [collapsedDirs, setCollapsedDirs] = useState(() => new Set())
           // 树高：null = 默认上限；拖底边调整，只在本次挂载内有效（不持久化）
@@ -2237,7 +2449,12 @@ window.__ModuleLoader__.load({
           if (!ok) return null
 
           const show = showFiles === null ? allFiles.length > 0 : showFiles
-          const shownFiles = applyStateFilter(allFiles, stateFilter)
+          const q = fileQuery.trim().toLowerCase()
+          const qFiles = filterChangedFiles(allFiles, fileQuery)
+          const shownFiles = applyStateFilter(qFiles, stateFilter)
+          const filtering = Boolean(stateFilter.size || q)
+          const totalFiles = uniqueFileCount(allFiles)
+          const shownFileCount = uniqueFileCount(shownFiles)
           const stagedFiles = shownFiles.filter((f) => f.staged)
           const unstagedFiles = shownFiles.filter((f) => !f.staged)
           const toggleStateFilter = (state) => setStateFilter((s) => {
@@ -2440,9 +2657,9 @@ window.__ModuleLoader__.load({
                 onClick: () => setShowFiles(!show),
               },
                 h('span', { style: { fontSize: 9, color: 'var(--dsw-alias-label-secondary)' } }, show ? '▾' : '▸'),
-                stateFilter.size
-                  ? `${shownFiles.length} / ${allFiles.length}${st.filesTruncated ? '+' : ''} ${t('git.files')}`
-                  : `${allFiles.length}${st.filesTruncated ? '+' : ''} ${t('git.files')}`),
+                filtering
+                  ? `${shownFileCount} / ${totalFiles}${st.filesTruncated ? '+' : ''} ${t('git.files')}`
+                  : `${totalFiles}${st.filesTruncated ? '+' : ''} ${t('git.files')}`),
               filterChips,
               clearChip,
               // 状态图例：悬浮显示完整对照表（含目录计数说明），零渲染开销
@@ -2450,6 +2667,15 @@ window.__ModuleLoader__.load({
                 style: { ...styles.btn, ...styles.btnGhost, padding: '1px 6px', fontSize: 10, marginLeft: 'auto' },
                 title: t('git.legend'), tabIndex: -1,
               }, 'ⓘ')),
+            show && totalFiles > 8
+              ? h('div', { style: { marginTop: 4 } },
+                  h('input', {
+                    style: { ...styles.search, width: '100%' },
+                    value: fileQuery,
+                    placeholder: t('git.fileFilterPh'),
+                    onChange: (e) => setFileQuery(e.target.value),
+                  }))
+              : null,
             // 变更树（单一容器，默认展开）：根级分组 = 待提交(绿点) / 变更(琥珀点)，组内目录链压缩。
             // 高度：默认上限 320px 内滚（20+ 文件时不再把整页拉长），底边可拖拽调整
             show
@@ -2479,6 +2705,9 @@ window.__ModuleLoader__.load({
                           treeRows(buildTree(unstagedFiles), '', 0, 'unstaged')),
                       ]
                     : null,
+                  !stagedFiles.length && !unstagedFiles.length && q
+                    ? h('div', { style: { ...styles.meta, fontSize: 10, padding: '6px 8px' } }, t('git.filesNoMatch'))
+                    : null,
                   st.filesTruncated
                     ? h('div', { style: { ...styles.meta, fontSize: 10, padding: '4px 8px' } }, t('git.filesTruncated'))
                     : null),
@@ -2493,7 +2722,7 @@ window.__ModuleLoader__.load({
         }
         // 分支列表：本地 / 远端两组分支行（GitLens 式两行：名称+徽标+悬浮操作 / 短 sha+主题+时间），
         // 分支搜索、远端区折叠、提交记录展开与缓存都是本地状态；行点击展开提交记录，写操作经 onAction 预演
-        function BranchList({ id, branches, cmdBusy, disabled, call, fetching, onAction, onOpenDiff }) {
+        function BranchList({ id, branches, cmdBusy, disabled, call, fetching, onAction, onOpenDiff, onNewBranch }) {
           const [gitQuery, setGitQuery] = useState('')
           // 远端分支默认收起（本地分支常看，远端只在需要切/建分支时展开）
           const [gitRemoteOpen, setGitRemoteOpen] = useState(false)
@@ -2501,6 +2730,9 @@ window.__ModuleLoader__.load({
           const [gitLogOpen, setGitLogOpen] = useState(() => new Set())
           // 已拉取的提交记录：{ [同上key]: { loading, commits, error } }
           const [gitLogs, setGitLogs] = useState({})
+          // 提交记录按需加载档位：只在用户点“加载更多”时 20 → 50 → 100，绝不预取
+          const LOG_PAGE = 20
+          const LOG_MAX = 100
           // 提交记录展开：{ [`${id}:${sha}`]: { loading, files, error } }；有 key = 展开
           const [gitCommitOpen, setGitCommitOpen] = useState({})
 
@@ -2516,10 +2748,26 @@ window.__ModuleLoader__.load({
             })
             if (willOpen && gitLogs[key] === undefined) {
               setGitLogs((m) => ({ ...m, [key]: { loading: true } }))
-              call(`/git-log?id=${encodeURIComponent(id)}&branch=${encodeURIComponent(branch)}`)
-                .then((d) => setGitLogs((m) => ({ ...m, [key]: { loading: false, commits: d.commits || [] } })))
+              call(`/git-log?id=${encodeURIComponent(id)}&branch=${encodeURIComponent(branch)}&n=${LOG_PAGE}`)
+                .then((d) => setGitLogs((m) => ({ ...m, [key]: { loading: false, commits: d.commits || [], limit: LOG_PAGE } })))
                 .catch((e) => setGitLogs((m) => ({ ...m, [key]: { loading: false, error: e.message } })))
             }
+          }
+          const loadMoreLog = (section, branch) => {
+            const key = `${section}:${branch}`
+            const cur = gitLogs[key]
+            if (!cur || cur.loading || cur.loadingMore) return
+            const currentLimit = cur.limit || LOG_PAGE
+            if (currentLimit >= LOG_MAX) return
+            const nextLimit = currentLimit >= 50 ? LOG_MAX : 50
+            setGitLogs((m) => ({ ...m, [key]: { ...m[key], loadingMore: true, moreError: null } }))
+            call(`/git-log?id=${encodeURIComponent(id)}&branch=${encodeURIComponent(branch)}&n=${nextLimit}`)
+              .then((d) => setGitLogs((m) => {
+                const e = m[key]
+                if (!e) return m
+                return { ...m, [key]: { ...e, loading: false, loadingMore: false, limit: nextLimit, commits: d.commits || [], error: null } }
+              }))
+              .catch((err) => setGitLogs((m) => ({ ...m, [key]: { ...m[key], loadingMore: false, moreError: errorSummary(err && err.message, 300) } })))
           }
           const toggleCommit = (sha) => {
             const ck = `${id}:${sha}`
@@ -2529,7 +2777,13 @@ window.__ModuleLoader__.load({
             }
             setGitCommitOpen((m) => ({ ...m, [ck]: { loading: true } }))
             call(`/git-commit?id=${encodeURIComponent(id)}&sha=${encodeURIComponent(sha)}`)
-              .then((r) => setGitCommitOpen((m) => ({ ...m, [ck]: { loading: false, files: (r && r.files) || [] } })))
+              .then((r) => {
+                if (r && r.ok === false) {
+                  setGitCommitOpen((m) => ({ ...m, [ck]: { loading: false, error: errorSummary(r.error || t('git.unknownReason'), 300) } }))
+                  return
+                }
+                setGitCommitOpen((m) => ({ ...m, [ck]: { loading: false, files: (r && r.files) || [] } }))
+              })
               .catch((err) => setGitCommitOpen((m) => ({ ...m, [ck]: { loading: false, error: err.message } })))
           }
           // 展开的提交记录区是**独立交互区**（点提交 = 展开文件清单、点文件 = 看该提交内的差异），
@@ -2540,7 +2794,7 @@ window.__ModuleLoader__.load({
           const history = (section, branch) =>
             gitLogOpen.has(`${section}:${branch}`)
               ? h('div', { className: 'devctl-branch-log', onClick: (ev) => ev.stopPropagation() },
-                  h(HistoryBlock, { id, branch, rec: gitLogs[`${section}:${branch}`], commitOpen: gitCommitOpen, onToggleCommit: toggleCommit, onOpenDiff }))
+                  h(HistoryBlock, { id, branch, rec: gitLogs[`${section}:${branch}`], commitOpen: gitCommitOpen, onToggleCommit: toggleCommit, onOpenDiff, onLoadMore: () => loadMoreLog(section, branch) }))
               : null
 
           // 分支行第二行：短 sha + 提交主题 + 相对时间（时间属于最新提交，右对齐放行尾）
@@ -2567,8 +2821,9 @@ window.__ModuleLoader__.load({
           const remotes = filterRemotes(remoteAll, gitQuery)
           const remoteNames = remoteAll.map((r) => r.name)
 
-          const branchRow = (b) =>
-            h('div', { key: `local-${b.name}`, className: 'devctl-branch-row', style: { padding: '1px 0', cursor: 'pointer' }, title: t('git.historyTip'), onClick: rowClick('local', b.name) },
+          const branchRow = (b) => {
+            const twin = !b.upstream ? remoteTwin(remoteNames, b.name) : null
+            return h('div', { key: `local-${b.name}`, className: 'devctl-branch-row', style: { padding: '1px 0', cursor: 'pointer' }, title: t('git.historyTip'), onClick: rowClick('local', b.name) },
               h('div', {
                 // position:relative —— 悬浮操作按钮层的定位锚点
                 style: { position: 'relative', display: 'flex', alignItems: 'center', gap: 6, padding: '3px 8px', borderRadius: 6 },
@@ -2600,6 +2855,15 @@ window.__ModuleLoader__.load({
                         onClick: () => onAction('update', b.name, remoteOf(b)),
                       }, cmdBusy === 'update' ? '…' : t('git.update'))
                     : null,
+                  // 远端已有同名分支、本地未设置 upstream：一键关联（只写本地 upstream 配置）
+                  twin
+                    ? h('button', {
+                        style: { ...styles.btn, ...styles.btnGhost, fontSize: 10, padding: '1px 6px' },
+                        disabled,
+                        title: tf('git.trackUpstreamTip', { remote: twin }),
+                        onClick: () => onAction('upstream', b.name, undefined, undefined, twin),
+                      }, cmdBusy === 'upstream' ? '…' : t('git.trackUpstream'))
+                    : null,
                   // 合并进当前分支（非当前本地分支；冲突时状态卡会出现「放弃合并」）
                   !b.current
                     ? h('button', {
@@ -2623,6 +2887,7 @@ window.__ModuleLoader__.load({
                 baseBadge(b, branches.base)),
               commitLine(b),
               history('local', b.name))
+          }
 
           const remoteRow = (r) => {
             // 去掉 origin/ 前缀：git switch <name> 会 DWIM 自动建本地跟踪分支
@@ -2659,14 +2924,19 @@ window.__ModuleLoader__.load({
               : null,
             // 本地分支列表：当前分支不单独拎出（顶部状态卡已显示），
             // 与其他分支同列，● 圆点 + 「当前」标记区分，排序置顶；计数右对齐
-            locals.length
-              ? h('div', null,
-                  h('div', { style: styles.sectionHead },
-                    h('span', null, t('git.local')),
-                    branches.base ? h('span', { style: { ...styles.meta, fontSize: 10, marginLeft: 4 } }, `${t('git.vsBase')} ${branches.base}`) : null,
-                    h('span', { style: { ...styles.groupCount, marginLeft: 'auto' } }, String(locals.length))),
-                  locals.map(branchRow))
-              : null,
+            // 本地分支区始终渲染：仓库还没有本地分支 / 搜索无匹配时，也要能从这里新建分支
+            h('div', null,
+              h('div', { style: styles.sectionHead },
+                h('span', null, t('git.local')),
+                branches.base ? h('span', { style: { ...styles.meta, fontSize: 10, marginLeft: 4 } }, `${t('git.vsBase')} ${branches.base}`) : null,
+                h('button', {
+                  style: { ...styles.btn, ...styles.btnGhost, fontSize: 10, padding: '1px 8px', marginLeft: 4 },
+                  disabled,
+                  title: t('git.newBranchTip'),
+                  onClick: (e) => { e.stopPropagation(); onNewBranch() },
+                }, `＋ ${t('git.newBranch')}`),
+                h('span', { style: { ...styles.groupCount, marginLeft: 'auto' } }, String(locals.length))),
+              locals.map(branchRow)),
             remotes.length
               ? h('div', { style: { marginTop: 10 } },
                   // 区头行：左侧点按折叠/展开，右侧 fetch（与远端语义绑定）
@@ -2690,20 +2960,23 @@ window.__ModuleLoader__.load({
               : null)
         }
         // 提交记录展开块：某分支最近若干条提交；点提交行展开它改了哪些文件（首展才请求），点文件看该提交里的差异
-        function HistoryBlock({ id, branch, rec, commitOpen, onToggleCommit, onOpenDiff }) {
+        function HistoryBlock({ id, branch, rec, commitOpen, onToggleCommit, onOpenDiff, onLoadMore }) {
           const open = (load) =>
             h('div', { key: 'log', className: 'devctl-expand-in', style: { display: 'flex', flexDirection: 'column', gap: 5, padding: '4px 8px 6px 26px' } },
               [0, 1, 2].map((i) => h('div', { key: i, className: 'devctl-skel', style: { height: 12, width: `${85 - i * 12}%` } })))
           if (!rec || rec.loading) return open()
-          if (rec.error) {
+          const commits = rec.commits || []
+          if (rec.error && !commits.length) {
             return h('div', { key: 'log', className: 'devctl-expand-in', style: { padding: '2px 8px 6px 26px', color: 'var(--dsw-alias-state-error-primary)', fontSize: 11 } },
               tf('git.logFail', { msg: rec.error }))
           }
-          if (!rec.commits.length) {
+          if (!commits.length) {
             return h('div', { key: 'log', className: 'devctl-expand-in', style: { ...styles.meta, fontSize: 11, padding: '2px 8px 6px 26px' } }, t('git.historyEmpty'))
           }
+          const limit = rec.limit || 20
+          const hasMore = commits.length >= limit && limit < 100
           return h('div', { key: 'log', className: 'devctl-expand-in', style: { padding: '2px 8px 6px 22px' } },
-            rec.commits.map((cm) => {
+            commits.map((cm) => {
               const co = commitOpen[`${id}:${cm.sha}`]
               return h('div', { key: cm.sha + cm.subject, style: { padding: '2px 0', borderLeft: '1px solid var(--dsw-alias-border-l2)', paddingLeft: 10, marginLeft: 4 } },
                 h('div', {
@@ -2741,7 +3014,17 @@ window.__ModuleLoader__.load({
                                     : null))
                             : h('div', { style: { ...styles.meta, fontSize: 11 } }, t('git.commitNoFiles')))
                   : null)
-            }))
+            }),
+            rec.moreError
+              ? h('div', { style: { color: 'var(--dsw-alias-state-error-primary)', fontSize: 11, marginTop: 4 } }, tf('git.logFail', { msg: rec.moreError }))
+              : null,
+            hasMore || rec.loadingMore
+              ? h('button', {
+                  style: { ...styles.btn, ...styles.btnGhost, fontSize: 10, padding: '1px 8px', marginTop: 6 },
+                  disabled: Boolean(rec.loadingMore),
+                  onClick: (ev) => { ev.stopPropagation(); onLoadMore() },
+                }, rec.loadingMore ? t('git.loadingMore') : t('git.loadMore'))
+              : null)
         }
         /* ---------------- git 抽屉：提交起草 / 写操作确认 / 单文件 diff（都是 GitPanel 的子组件） ---------------- */
 
@@ -2758,27 +3041,113 @@ window.__ModuleLoader__.load({
           ctx.sidebarRight.openResource(`dsh-resource://file/session/${encodeURIComponent(sid)}/${enc}`)
         }
 
+        // 轻量本地记忆：只存短字符串（草稿 ≤500 字 / 最近 5 条提交信息），项目数有上限，不做任何 git 调用
+        const GIT_DRAFT_STORAGE_KEY = 'devctl.git.commitDrafts'
+        const GIT_RECENT_STORAGE_KEY = 'devctl.git.recentCommitMessages'
+        const GIT_DRAFT_MAX = 30
+        const GIT_RECENT_MAX = 5
+        const readStorageArray = (key) => {
+          try {
+            const v = JSON.parse(localStorage.getItem(key) || '[]')
+            return Array.isArray(v) ? v : []
+          } catch { return [] }
+        }
+        const loadGitCommitDraft = (id) => {
+          const hit = readStorageArray(GIT_DRAFT_STORAGE_KEY).find((x) => x && x.id === id)
+          return hit && typeof hit.msg === 'string' ? hit.msg : ''
+        }
+        const saveGitCommitDraft = (id, msg) => {
+          try {
+            const list = readStorageArray(GIT_DRAFT_STORAGE_KEY).filter((x) => x && x.id !== id)
+            const text = String(msg == null ? '' : msg)
+            if (text.trim()) list.push({ id, msg: text })
+            while (list.length > GIT_DRAFT_MAX) list.shift()
+            localStorage.setItem(GIT_DRAFT_STORAGE_KEY, JSON.stringify(list))
+          } catch { /* 本地存储不可用就只保留内存草稿 */ }
+        }
+        const clearGitCommitDraft = (id) => saveGitCommitDraft(id, '')
+        const loadRecentCommitMessages = () =>
+          readStorageArray(GIT_RECENT_STORAGE_KEY).filter((x) => typeof x === 'string' && x.trim()).slice(0, GIT_RECENT_MAX)
+        const rememberCommitMessage = (msg) => {
+          const text = String(msg || '').trim()
+          if (!text) return
+          try {
+            const list = [text, ...readStorageArray(GIT_RECENT_STORAGE_KEY).filter((x) => typeof x === 'string' && x !== text)].slice(0, GIT_RECENT_MAX)
+            localStorage.setItem(GIT_RECENT_STORAGE_KEY, JSON.stringify(list))
+          } catch { /* 忽略 */ }
+        }
+
         // 提交起草抽屉：提交信息由用户在这里显式输入（Ctrl/Cmd+Enter 提交、Esc 取消），面板永不自动提交
         function CommitDraftDrawer({ draft, data, onClose, onSubmit }) {
           // 起草层随时反映当前待提交区（用户可能回列表继续勾选）
           const st = data && data.status
-          const staged = st && st.ok ? st.files.filter((f) => f.staged) : []
-          const [msg, setMsg] = useState(draft.msg || '')
+          const conflicts = st && st.ok ? (st.conflicts || 0) : 0
+          const staged = st && st.ok ? stagedForCommit(st.files, conflicts, false) : []
+          const allFiles = st && st.ok ? stagedForCommit(st.files, conflicts, true) : []
+          const unstagedN = st && st.ok ? uniqueFileCount((st.files || []).filter((f) => !f.staged)) : 0
+          const hasUnstaged = unstagedN > 0
+          const [mode, setMode] = useState(staged.length ? 'staged' : 'all')
+          const [msg, setMsg] = useState(() => draft.msg || loadGitCommitDraft(draft.id))
+          const [recent] = useState(() => loadRecentCommitMessages())
+          const useAll = mode === 'all'
+          const files = useAll ? allFiles : staged
           const trimmed = msg.trim()
+          const updateMsg = (v) => { setMsg(v); saveGitCommitDraft(draft.id, v) }
           const submit = () => {
-            if (!trimmed || !staged.length) return
-            onSubmit(trimmed)
+            if (!trimmed || !files.length || conflicts > 0) return
+            onSubmit(trimmed, useAll)
           }
+          const title = useAll
+            ? `${t('git.commitAll')} · ${files.length} ${t('git.files')}`
+            : `${t('git.commitTitle')} · ${files.length} ${t('git.staged')}`
           return drawerWith(onClose, h('div', { className: 'devctl-drawer', style: styles.drawer },
             crumbs([
               { label: t('nav.projects'), onClick: onClose },
               { label: `${draft.id} · ${t('git')}` },
               { label: t('git.commit') },
             ]),
-            h('div', { style: { ...styles.confirmTitle, marginTop: 8 } }, `${t('git.commitTitle')} · ${staged.length} ${t('git.staged')}`),
-            staged.length
+            h('div', { style: { ...styles.confirmTitle, marginTop: 8 } }, title),
+            conflicts > 0
+              ? h('div', { style: { color: 'var(--dsw-alias-state-warn-primary)', margin: '4px 0 6px' } }, `! ${t('git.conflictFirst')}`)
+              : useAll
+              ? h('div', { style: { color: 'var(--dsw-alias-state-warn-primary)', margin: '4px 0 6px' } }, `! ${t('git.commitAllHint')}`)
+              : staged.length
               ? null
               : h('div', { style: { color: 'var(--dsw-alias-state-warn-primary)', margin: '4px 0 6px' } }, `! ${t('git.commitNudge')}`),
+            staged.length > 0 && hasUnstaged
+              ? h('button', {
+                  style: { ...styles.btn, ...styles.btnGhost, fontSize: 10, padding: '1px 8px', marginBottom: 6 },
+                  onClick: () => setMode(useAll ? 'staged' : 'all'),
+                }, useAll ? t('git.commitStagedOnly') : tf('git.commitAllSwitch', { n: unstagedN }))
+              : null,
+            files.length
+              ? h('div', { style: { ...styles.meta, marginBottom: 4 } }, t('git.stagedListLabel'))
+              : null,
+            files.length
+              ? h('div', {
+                  style: {
+                    maxHeight: 120, overflowY: 'auto', border: '1px solid var(--dsw-alias-border-l1)',
+                    borderRadius: 6, padding: '4px 8px', marginBottom: 8,
+                    fontFamily: 'ui-monospace, Consolas, monospace', fontSize: 10, lineHeight: '16px',
+                  },
+                }, files.slice(0, 100).map((f) => h('div', {
+                  key: f.path, title: f.path,
+                  style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
+                }, f.path)).concat(files.length > 100
+                  ? [h('div', { key: '__more', style: { ...styles.meta } }, tf('git.andMore', { n: files.length - 100 }))]
+                  : []))
+              : null,
+            recent.length
+              ? h('div', { style: { ...styles.meta, marginBottom: 4 } }, t('git.recentMessages'))
+              : null,
+            recent.length
+              ? h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 4, marginBottom: 8 } },
+                  recent.map((m, i) => h('button', {
+                    key: i, title: m,
+                    style: { ...styles.btn, ...styles.btnGhost, fontSize: 10, padding: '1px 6px', maxWidth: '100%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
+                    onClick: () => updateMsg(m),
+                  }, m.split('\n')[0].slice(0, 60))))
+              : null,
             h('div', { ...styles.meta, marginBottom: 8 }, t('git.commitMsgLabel')),
             h('textarea', {
               style: { ...styles.search, width: '100%', minHeight: 64, resize: 'vertical', fontFamily: 'inherit' },
@@ -2786,7 +3155,7 @@ window.__ModuleLoader__.load({
               placeholder: t('git.commitMsgPh'),
               maxLength: 500,
               autoFocus: true,
-              onChange: (e) => setMsg(e.target.value),
+              onChange: (e) => updateMsg(e.target.value),
               onKeyDown: (ev) => {
                 if (ev.key === 'Escape') { ev.preventDefault(); onClose(); return }
                 if (ev.key === 'Enter' && (ev.ctrlKey || ev.metaKey)) { ev.preventDefault(); submit() }
@@ -2799,10 +3168,48 @@ window.__ModuleLoader__.load({
               h('button', { style: styles.btn, onClick: onClose }, t('cancel')),
               h('button', {
                 style: { ...styles.btn, ...styles.btnRun },
-                disabled: !trimmed || !staged.length,
-                title: !trimmed ? t('git.commitMsgPh') : (!staged.length ? t('git.commitNudge') : ''),
+                disabled: !trimmed || !files.length || conflicts > 0,
+                title: conflicts > 0 ? t('git.conflictFirst') : !trimmed ? t('git.commitMsgPh') : (!files.length ? t('git.commitNudge') : ''),
                 onClick: submit,
-              }, t('git.commit')))))
+              }, useAll ? t('git.commitAll') : t('git.commit')))))
+        }
+
+        // 新建分支输入层：只输入分支名；确认后走与其它写操作相同的预演 → 确认 → CLI 执行链路
+        function NewBranchDrawer({ draft, onClose, onSubmit }) {
+          const [name, setName] = useState('')
+          const trimmed = name.trim()
+          const submit = () => {
+            if (!trimmed) return
+            onSubmit(trimmed)
+          }
+          return drawerWith(onClose, h('div', { className: 'devctl-drawer', style: styles.drawer },
+            crumbs([
+              { label: t('nav.projects'), onClick: onClose },
+              { label: `${draft.id} · ${t('git')}`, onClick: onClose },
+              { label: t('git.newBranch') },
+            ]),
+            h('div', { style: { ...styles.confirmTitle, marginTop: 8 } }, t('git.newBranch')),
+            h('div', { ...styles.meta, marginBottom: 8 }, t('git.newBranchHint')),
+            h('input', {
+              style: { ...styles.search, width: '100%' },
+              value: name,
+              placeholder: t('git.newBranchPh'),
+              maxLength: 255,
+              autoFocus: true,
+              onChange: (e) => setName(e.target.value),
+              onKeyDown: (ev) => {
+                if (ev.key === 'Escape') { ev.preventDefault(); onClose(); return }
+                if (ev.key === 'Enter') { ev.preventDefault(); submit() }
+              },
+            }),
+            h('div', { ...styles.meta, marginTop: 4 }, `${name.length}/255`),
+            h('div', { style: styles.actions },
+              h('button', { style: styles.btn, onClick: onClose }, t('cancel')),
+              h('button', {
+                style: { ...styles.btn, ...styles.btnRun },
+                disabled: !trimmed,
+                onClick: submit,
+              }, t('git.newBranchNext')))))
         }
 
         // git 写操作确认抽屉：展示预演出的命令与 cwd；删除类附带「强制删除」，其余按危险/常规着色
@@ -2850,8 +3257,13 @@ window.__ModuleLoader__.load({
         function GitDiffDrawer({ diff, absPath, notify, onClose, onCloseAll }) {
           const all = (diff.unified || '').split('\n')
           const shown = all.slice(0, 2000)
-          const { plus, minus } = diffCounts(diff.unified)
+          // 顺序分类（带 hunk 状态）：hunk 内以 `+++ ` / `--- ` 开头的增删行不能被当成文件头
+          const kinds = diffLineKinds(diff.unified)
+          // 复用同一次分类结果统计 + 行号，不再为计数重新遍历一遍
+          const { plus, minus } = diffCountsFromKinds(kinds)
+          const nums = diffLineNumbers(all, kinds)
           const MONO = 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace'
+          const numStyle = { width: '4ch', flexShrink: 0, textAlign: 'right', color: 'var(--dsw-alias-label-secondary)', opacity: 0.55, fontVariantNumeric: 'tabular-nums', userSelect: 'none' }
           // 行分类与配色在 logic.diffLineKind；diff 头 / index 行不渲染
           const LINE_STYLE = {
             hunk: { bg: 'var(--dsw-alias-bg-layer-2)', color: 'var(--dsw-alias-label-secondary)', mark: ' ' },
@@ -2861,12 +3273,14 @@ window.__ModuleLoader__.load({
             ctx: { mark: ' ' },
           }
           const lineRow = (l, i) => {
-            const s = LINE_STYLE[diffLineKind(l)]
+            const s = LINE_STYLE[kinds[i]]
             if (!s) return null
             return h('div', {
               key: i,
-              style: { display: 'flex', gap: 8, background: s.bg, whiteSpace: 'pre', lineHeight: '18px', fontSize: 11, fontFamily: MONO },
+              style: { display: 'flex', gap: 4, background: s.bg, whiteSpace: 'pre', lineHeight: '18px', fontSize: 11, fontFamily: MONO },
             },
+              h('span', { style: numStyle }, nums[i] && nums[i].old != null ? String(nums[i].old) : ''),
+              h('span', { style: numStyle }, nums[i] && nums[i].new != null ? String(nums[i].new) : ''),
               h('span', { style: { width: '1ch', flexShrink: 0, color: 'var(--dsw-alias-label-secondary)', opacity: 0.6 } }, s.mark),
               h('span', { style: { flex: 1, minWidth: 0, overflowX: 'auto', color: s.color || 'inherit' } }, l))
           }

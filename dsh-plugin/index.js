@@ -352,6 +352,8 @@ export function apply(ctx, config) {
         return p.fetch(body.remote || null)
       case 'pull':
         return p.pull()
+      case 'create':
+        return p.create(body.branch)
       case 'switch':
         return p.switch(body.branch)
       case 'update':
@@ -364,6 +366,10 @@ export function apply(ctx, config) {
         return p['merge-abort']()
       case 'commit':
         return p.commit(msg)
+      case 'commit-all':
+        return p.commit(msg, true)
+      case 'upstream':
+        return p.upstream(body.branch, body.upstream)
       case 'push':
         return p.push()
       default:
@@ -709,7 +715,8 @@ export function apply(ctx, config) {
           } catch (e) {
             return send(res, 500, { error: String((e && e.message) || e) })
           }
-          gitLogSet(key, value)
+          // 失败结果不进缓存：否则一次瞬时失败 / 拼错的 sha 会在 5 分钟内都把错误盖成「无文件」
+          if (value && value.ok) gitLogSet(key, value)
         }
         return send(res, 200, { id, sha, ...value })
       }
@@ -786,6 +793,8 @@ export function apply(ctx, config) {
         if (spec.branch && !body.branch) return send(res, 400, { error: `${op} 需要 branch` })
         if (body.branch && !api.isSafeBranch(body.branch)) return send(res, 400, { error: '非法 branch' })
         if (body.remote && !api.isSafeRemote(body.remote)) return send(res, 400, { error: '非法 remote' })
+        if (spec.upstream && !body.upstream) return send(res, 400, { error: `${op} 需要 upstream（如 origin/feature/x）` })
+        if (body.upstream && !api.isSafeBranch(body.upstream)) return send(res, 400, { error: '非法 upstream' })
 
         let msg = null
         if (spec.msg) {
@@ -839,7 +848,9 @@ export function apply(ctx, config) {
         // 其余操作一律走 CLI（与终端同路径）
         const args = ['git', spec.sub, id]
         if (spec.branch) args.push(body.branch)
+        if (spec.upstream) args.push(body.upstream)
         if (spec.msg) args.push('--msg', msg)
+        if (spec.all) args.push('--all')
         if (spec.force && body.force === true) args.push('--force')
         args.push('--json')
         const data = await runCli(cli, root, args, 300000)
