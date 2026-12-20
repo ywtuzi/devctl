@@ -13,7 +13,8 @@ DeepSeek Harness（DSH）的悬浮面板插件，是 [devctl](../README.md) 的 
 - **构建结果可见**：每个项目旁显示上次打包的 ✓/✗ 与耗时
 - **剔除 / 选入**：收掉不想看的项目，支持撤销，状态单独存放、不改手写配置
 - **git 面板**：分支 chip、变更树（文件名/状态过滤）、带行号单文件 diff、提交抽屉（文件清单 / 全部暂存并提交 / 草稿与最近信息）、分支新建 / 首次发布 / 关联远端 / 在浏览器打开远端分支、提交历史按需加载更多、推送 / 合并 / 放弃合并（写操作先预演；计时等交互不新增请求，未跟踪文件 diff 只读项目内真实 untracked 普通文件）
-- **运行控制台增强**：运行中/最近运行实例可一键重启；控制台支持日志关键词过滤、只看错误（客户端启发式）、复制错误摘要（仅处理已加载日志尾部，不新增请求）
+- **运行控制台增强**：项目列表展示最近运行/失败记录（失败点「错误日志」自动只看错误、运行任务可「重跑」）；上次构建 ✓/✗ 可点进控制台；运行中/最近运行实例可一键重启；控制台支持日志关键词过滤、只看错误（客户端启发式）、复制错误摘要（仅处理已加载日志尾部，不新增请求）
+- **项目快捷动作**：展开项目可复制路径、复制默认任务启动命令、打开目录；可一键检查端口占用者/PID；标题栏「停止全部」带确认
 
 ## 与核心的关系（两个独立项目）
 
@@ -81,6 +82,9 @@ DeepSeek Harness（DSH）的悬浮面板插件，是 [devctl](../README.md) 的 
 | POST | `/run` | `{id, task?}` 启动 | **CLI**：`devctl run … --json` |
 | POST | `/build` | `{id, task?, module?, profile?}` 打包（detached，双层锁去重） | **CLI**：`devctl build …` |
 | POST | `/stop` | `{projectId}` 或 `{runId}` 停止 | **CLI**：`devctl stop … --json` |
+| GET | `/project-path` | `?id=` 返回扫描得到的项目绝对路径（复制路径用） | 进程内 |
+| POST | `/open-project-dir` | `{id}` 用系统文件管理器打开项目目录 | 本机一次性 spawn |
+| GET | `/port-check` | `?id=&port=` 检查项目端口占用者（复用 `diagnosePort`） | 进程内（点击时） |
 | POST | `/restart` | `{projectId}` 或 `{runId}` 重启（停止旧实例 → 同任务/端口再启动） | **CLI**：`devctl restart … --json` |
 | POST | `/exclude` / `/include` | `{id}` 剔除 / 选入 | **CLI** |
 | GET | `/git-detail` | `?id=&fresh=&parts=local\|refs` 单仓详情（30s 缓存；partial 只重算对应部分） | 进程内 |

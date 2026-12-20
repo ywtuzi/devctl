@@ -212,7 +212,7 @@ assert.ok(!findBy(v, (n) => n.props && n.props.className === 'devctl-skel'), '�
 
 // 6) list · 有项目：分组头 + 项目行 + 头部计数 + 分支 chip
 routes['/projects'] = {
-  projects: [{ id: 'demo-app', type: 'vite', kind: 'node', tasks: [{ name: 'dev', kind: 'run' }, { name: 'build', kind: 'build' }] }],
+  projects: [{ id: 'demo-app', type: 'vite', kind: 'node', basePort: 5173, tasks: [{ name: 'dev', kind: 'run' }, { name: 'build', kind: 'build' }] }],
   excluded: [{ id: 'legacy-app', reason: 'user' }],
   gitBranches: { 'demo-app': { branch: 'main' } },
 }
@@ -460,6 +460,15 @@ v = renderPanel()
 assert.ok(buttonByText(v, '重启'), '运行中实例行有重启按钮')
 const conBtn = findBy(v, (n) => n.type === 'button' && textOf(n).trim() === '控制台')
 assert.ok(conBtn, '运行中实例行要有「控制台」按钮')
+const stopAllBtn = buttonByText(v, '停止全部')
+assert.ok(stopAllBtn, '有运行实例时显示停止全部')
+assert.equal(stopAllBtn.props.disabled, false, '有运行实例时停止全部可用')
+click(stopAllBtn)
+v = renderPanel()
+assert.ok(textOf(v).includes('确认停止全部实例？'), '停止全部先弹确认抽屉')
+click(buttonByText(v, '取消'))
+v = renderPanel()
+assert.ok(!textOf(v).includes('确认停止全部实例？'), '取消后停止全部抽屉关闭')
 click(conBtn)
 v = renderPanel()
 assert.ok(textOf(v).includes('demo-app · 控制台'), '控制台面包屑')
@@ -481,10 +490,55 @@ click(buttonByText(v, '项目列表'))
 v = renderPanel()
 assert.ok(textOf(v).includes('demo-app'), '返回列表')
 
+// 8.5) 最近运行/失败记录：显示最近记录；失败记录点「错误日志」自动开启只看错误；运行任务提供重跑
+{
+  const now = new Date().toISOString()
+  routes['/status'] = {
+    running: [],
+    recent: [
+      { runId: 'rb1', projectId: 'demo-app', task: 'build', status: 'failed', startedAt: now, durationMs: 1200, exitCode: 1 },
+      { runId: 'rr1', projectId: 'demo-app', task: 'dev', status: 'failed', startedAt: now, durationMs: 800, exitCode: 1 },
+    ],
+  }
+  cleanup = await flushEffects()
+  cleanup()
+  v = renderPanel()
+  assert.ok(textOf(v).includes('最近运行'), '项目列表显示最近运行区')
+  assert.ok(textOf(v).includes('错误日志'), '失败记录有「错误日志」入口')
+  assert.ok(textOf(v).includes('重跑'), '运行任务失败记录有「重跑」入口')
+  const errLogBtn = findBy(v, (n) => n.type === 'button' && textOf(n).trim() === '错误日志')
+  assert.ok(errLogBtn, '错误日志按钮可点')
+  click(errLogBtn)
+  v = renderPanel()
+  cleanup = await flushEffects()
+  cleanup()
+  v = renderPanel()
+  assert.ok(textOf(v).includes('✓ 只看错误'), '失败记录点进错误日志时自动开启只看错误')
+  click(buttonByText(v, '项目列表'))
+  v = renderPanel()
+  assert.ok(textOf(v).includes('demo-app'), '从错误日志返回列表')
+  const buildBadge = findBy(v, (n) => n.type === 'button' && String(n.props.title || '').includes('上次打包失败'))
+  assert.ok(buildBadge, '项目行构建失败徽标应为可点击按钮')
+  assert.ok(String(buildBadge.props.title).includes('错误日志'), '构建失败徽标提示可查看错误日志')
+  click(buildBadge)
+  v = renderPanel()
+  cleanup = await flushEffects()
+  cleanup()
+  v = renderPanel()
+  assert.ok(textOf(v).includes('demo-app · 控制台'), '点构建失败徽标进入对应控制台')
+  assert.ok(textOf(v).includes('✓ 只看错误'), '构建失败徽标进入时自动开启只看错误')
+  click(buttonByText(v, '项目列表'))
+  v = renderPanel()
+}
+
 // 9) confirm 抽屉：点项目行展开任务区 → 点任务 chip → ConfirmDrawer 挂载 → 预演回来后的渲染
 routes['/preview'] = { version: '1.0.0', type: 'node', nodeVersion: '20', cwd: '/repo/demo-app', display: 'npm run dev', cmd: 'npm', args: ['run', 'dev'] }
 click(findBy(v, (n) => n.props && n.props.className === 'devctl-row' && n.props.key === 'demo-app'))
 v = renderPanel()
+assert.ok(buttonByText(v, '复制路径'), '展开项目有复制路径快捷动作')
+assert.ok(buttonByText(v, '打开目录'), '展开项目有打开目录快捷动作')
+assert.ok(buttonByText(v, '复制命令'), '展开项目有复制命令快捷动作')
+assert.ok(buttonByText(v, '端口占用'), '有 basePort 的项目有端口占用检查入口')
 click(buttonByText(v, '启动')) // task.dev 的文案
 v = renderPanel()
 assert.ok(textOf(v).includes('确认运行？'), '确认抽屉立刻打开（计划还在加载）')

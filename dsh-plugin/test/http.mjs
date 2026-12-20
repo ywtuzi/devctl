@@ -167,6 +167,29 @@ try {
   assert.equal(r.data.url, 'git@github.com:acme/web.git')
   r = await request('/git-remote-url?id=web&remote=--upload-pack=x', { headers: { cookie } })
   assert.equal(r.status, 400)
+  // 项目快捷动作后端：返回扫描得到的真实路径 / 端口诊断；不触发真实打开目录
+  r = await request('/project-path?id=web', { headers: { cookie } })
+  assert.equal(r.status, 200)
+  assert.equal(r.data.path.replace(/\\/g, '/'), join(root, 'web').replace(/\\/g, '/'))
+  r = await request('/project-path?id=../escape', { headers: { cookie } })
+  assert.equal(r.status, 400)
+  r = await request('/port-check?id=web', { headers: { cookie } })
+  assert.equal(r.status, 200)
+  assert.ok(Array.isArray(r.data.owners))
+  r = await request('/open-project-dir', {
+    method: 'POST', headers: { cookie, 'content-type': 'application/json' },
+    body: JSON.stringify({ id: '../escape' }),
+  })
+  assert.equal(r.status, 400)
+  r = await request('/stop', {
+    method: 'POST', headers: { cookie, 'content-type': 'application/json' }, body: '{}',
+  })
+  assert.equal(r.status, 400)
+  r = await request('/stop', {
+    method: 'POST', headers: { cookie, 'content-type': 'application/json' }, body: JSON.stringify({ all: true }),
+  })
+  assert.equal(r.status, 200)
+  assert.ok(Array.isArray(r.data.results), 'stop all 透传 CLI 结果数组')
 
   r = await request('/git-log?id=web&branch=main&n=5', { headers: { cookie } })
   assert.equal(r.status, 200)

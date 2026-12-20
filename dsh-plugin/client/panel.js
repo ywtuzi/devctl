@@ -1,5 +1,14 @@
         // 面板根：/projects 拉一次、/status 3s 轮询，busy 与 toast 在这里，view 路由（list / git / console）+ 确认抽屉意图；
         // 各视图的内部状态由视图组件自己持有，根只下发数据与动作回调
+        function StopAllDrawer({ count, busy, onClose, onConfirm }) {
+          return drawerWith(onClose, h('div', { className: 'devctl-drawer', style: styles.drawer },
+            h('div', { style: styles.confirmTitle }, t('stopAllConfirm')),
+            h('div', { style: { ...styles.meta, marginBottom: 8 } }, tf('stopAllHint', { n: count })),
+            h('div', { style: styles.actions },
+              h('button', { style: styles.btn, onClick: onClose }, t('cancel')),
+              h('button', { style: { ...styles.btn, ...styles.btnStop }, disabled: busy, onClick: onConfirm }, t('stopAll')))))
+        }
+
         function Panel({ sessionId }) {
           // 本 tab 的全部请求都绑定到所属会话：sessionId 是宿主注入的标准 prop（sidebar.right.pane.tab）
           const api = {
@@ -35,6 +44,7 @@
           const [view, setView] = useState({ name: 'list' })
           // 确认抽屉的执行意图 { mode, project, task }；预演计划与模块/环境作用域由 ConfirmDrawer 自己持有
           const [confirm, setConfirm] = useState(null)
+          const [stopAllAsk, setStopAllAsk] = useState(false)
           // git 详情的客户端内存缓存：跨 GitPanel 挂载保留，重开同一项目先用上次快照渲染再静默刷新
           const gitDetailMem = useRef(new Map())
           // tab 根节点引用：keepMounted 后隐藏靠 display:none，轮询前用它判可见性
@@ -116,6 +126,60 @@
             })
             if (openConsole && nextRunId) setView({ name: 'console', runId: nextRunId })
           }
+          const stopAll = async () => {
+            await act('__stop_all__', async () => {
+              const r = await api.post('/stop', { all: true })
+              const results = Array.isArray(r && r.results) ? r.results : []
+              if (!results.length) return { text: t('stopAllNone') }
+              const o = stopOutcome(results, { platform: isWin ? 'win32' : 'posix', t })
+              if (!o.ok) throw new Error(o.message)
+              return { text: tf('stopAllDone', { n: results.length }) + (o.warning ? ` · ${o.warning}` : '') }
+            })
+          }
+          const copyText = async (text) => {
+            if (typeof navigator === 'undefined' || !navigator.clipboard || typeof navigator.clipboard.writeText !== 'function') {
+              throw new Error(t('clipboardUnavailable'))
+            }
+            await navigator.clipboard.writeText(text)
+          }
+          const quickCopy = async (loadText) => {
+            try {
+              const text = await loadText()
+              if (!text) throw new Error(t('commandUnavailable'))
+              await copyText(text)
+              notify({ text: t('copied') })
+            } catch (e) {
+              notify({ error: tf('copyFail', { reason: errorSummary(e && e.message, 300) }) })
+            }
+          }
+          const copyProjectPath = (p) => quickCopy(async () => {
+            const r = await api.call(`/project-path?id=${encodeURIComponent(p.id)}`)
+            return r && r.path
+          })
+          const copyProjectCommand = (p) => quickCopy(async () => {
+            const plan = await api.post('/preview', { id: p.id })
+            return plan && (plan.display || [plan.cmd, ...(plan.args || [])].join(' '))
+          })
+          const openProjectDir = async (p) => {
+            try {
+              const r = await api.post('/open-project-dir', { id: p.id })
+              notify({ text: tf('dirOpened', { path: (r && r.path) || p.id }) })
+            } catch (e) {
+              notify({ error: tf('dirOpenFail', { reason: errorSummary(e && e.message, 300) }) })
+            }
+          }
+          const checkProjectPort = async (p, port) => {
+            try {
+              const q = `id=${encodeURIComponent(p.id)}${port ? `&port=${encodeURIComponent(port)}` : ''}`
+              const r = await api.call(`/port-check?${q}`)
+              if (!r || !r.port) { notify({ error: t('portNoPort') }); return }
+              if (r.free) { notify({ text: tf('portFree', { port: r.port }) }); return }
+              const owners = (r.owners || []).map((o) => `${o.name || '?'} (PID ${o.pid ?? '?'})`).join(', ')
+              notify({ error: owners ? tf('portOccupied', { port: r.port, owners }) : tf('portOccupiedUnknown', { port: r.port }) })
+            } catch (e) {
+              notify({ error: tf('portCheckFail', { reason: errorSummary(e && e.message, 300) }) })
+            }
+          }
           const toggleMember = (id, mode) =>
             act(id, async () => {
               const r = await api.post(mode === 'exclude' ? '/exclude' : '/include', { id })
@@ -160,7 +224,10 @@
             })
           }
           const openGit = (id) => { setConfirm(null); setView({ name: 'git', id }) }
-          const openConsole = (runId) => { setConfirm(null); setView({ name: 'console', runId }) }
+          const openConsole = (runId, opts = {}) => {
+            setConfirm(null)
+            setView({ name: 'console', runId, errorsOnly: Boolean(opts && opts.onlyErrors) })
+          }
           const backToList = () => setView({ name: 'list' })
           const refresh = () => { setConfirm(null); backToList(); loadProjects(); loadStatus() }
           const openConfig = async () => {
@@ -197,6 +264,12 @@
               h('div', { style: { display: 'flex', gap: 6 } },
                 h('button', {
                   style: styles.btn,
+                  disabled: !running.length || Boolean(busy),
+                  title: t('stopAllConfirm'),
+                  onClick: () => setStopAllAsk(true),
+                }, t('stopAll')),
+                h('button', {
+                  style: styles.btn,
                   title: t('openConfigTip'),
                   onClick: openConfig,
                 }, '⚙'),
@@ -206,9 +279,11 @@
             // 不参与布局，隐藏它不影响下层排版）
             h(ProjectList, {
               hidden: view.name !== 'list',
-              projects, excluded, gitBranches, gitKnown, loading, busy, idx, lastBuild,
+              projects, excluded, gitBranches, gitKnown, loading, busy, idx, lastBuild, recent,
               onAction: requestAction, onStop: stop, onRestart: restart, onToggleMember: toggleMember,
               onOpenConsole: openConsole, onOpenGit: openGit,
+              onCopyPath: copyProjectPath, onCopyCommand: copyProjectCommand,
+              onOpenDir: openProjectDir, onPortCheck: checkProjectPort,
             }),
             view.name === 'git'
               ? h(GitPanel, {
@@ -218,11 +293,19 @@
               : null,
             view.name === 'console'
               ? h(Console, {
-                  runId: view.runId, running, recent, idx, busy, isVisible, api,
+                  key: view.runId, runId: view.runId, running, recent, idx, busy, isVisible, api,
+                  errorsOnly: Boolean(view.errorsOnly),
                   onStop: stop, onRestart: restart, notify, onBack: backToList,
                 })
               : null,
             h(NoticeBar, { notices, onDismiss: dismissNotice }),
+            stopAllAsk
+              ? h(StopAllDrawer, {
+                  count: running.length, busy: Boolean(busy),
+                  onClose: () => setStopAllAsk(false),
+                  onConfirm: () => { setStopAllAsk(false); stopAll() },
+                })
+              : null,
             confirm
               ? h(ConfirmDrawer, {
                   req: confirm, quickRun, api,

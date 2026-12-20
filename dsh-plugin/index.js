@@ -512,6 +512,44 @@ export function apply(ctx, config) {
         return send(res, 200, { opened: true, file, created: target.created })
       }
 
+      // 项目快捷动作：复制路径只需返回扫描得到的绝对路径，不接受客户端传路径
+      if (action === 'project-path' && method === 'GET') {
+        const id = url.searchParams.get('id')
+        if (!api.isSafeProjectId(id)) return send(res, 400, { error: '非法 id' })
+        const { projects } = await getScan(root, api)
+        const project = projects.find((p) => p.id === id)
+        if (!project) return send(res, 404, { error: `项目不存在: ${id}` })
+        return send(res, 200, { id, path: project.absPath })
+      }
+
+      if (action === 'open-project-dir' && method === 'POST') {
+        const body = await readBody(req)
+        const id = body.id
+        if (!api.isSafeProjectId(id)) return send(res, 400, { error: '非法 id' })
+        const { projects } = await getScan(root, api)
+        const project = projects.find((p) => p.id === id)
+        if (!project) return send(res, 404, { error: `项目不存在: ${id}` })
+        if (process.platform === 'win32') {
+          spawn('explorer.exe', [project.absPath], { detached: true, stdio: 'ignore' }).unref()
+        } else {
+          spawn(process.platform === 'darwin' ? 'open' : 'xdg-open', [project.absPath], { detached: true, stdio: 'ignore' }).unref()
+        }
+        return send(res, 200, { opened: true, id, path: project.absPath })
+      }
+
+      if (action === 'port-check' && method === 'GET') {
+        const id = url.searchParams.get('id')
+        if (!api.isSafeProjectId(id)) return send(res, 400, { error: '非法 id' })
+        const { projects } = await getScan(root, api)
+        const project = projects.find((p) => p.id === id)
+        if (!project) return send(res, 404, { error: `项目不存在: ${id}` })
+        let port = Number(url.searchParams.get('port')) || project.basePort || null
+        if (port != null && (!Number.isInteger(port) || port < 1 || port > 65535)) port = project.basePort || null
+        if (!port) return send(res, 200, { id, port: null, free: null, owners: [] })
+        const result = await api.diagnosePort(port)
+        return send(res, 200, { id, ...result })
+      }
+
       if (action === 'projects' && method === 'GET') {
         try {
           const { projects, excluded } = await getScan(root, api)
@@ -702,6 +740,11 @@ export function apply(ctx, config) {
 
       if (action === 'stop' && method === 'POST') {
         const body = await readBody(req)
+        if (body.all === true) {
+          const data = await runCli(cli, root, ['stop', '--all', '--json'], 30000)
+          invalidateScan()
+          return send(res, 200, { results: data })
+        }
         const target = body.runId || body.projectId
         if (!target) return send(res, 400, { error: '缺少 projectId 或 runId' })
         if (!api.isSafeRunId(String(target)) && !api.isSafeProjectId(String(target))) {

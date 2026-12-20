@@ -10,11 +10,11 @@
 
         // 控制台：单个实例的实时日志（首拉 300 行 + 1.2s 增量 tail，webpack.Progress 心跳行入口即丢只计数）、
         // 进程状态与停止 / 打开链接 / 清屏 / 跟随；日志与跟随状态都是本地状态，关掉即丢
-        function Console({ runId, running, recent, idx, busy, isVisible, api, onStop, onRestart, notify, onBack }) {
+        function Console({ runId, running, recent, idx, busy, isVisible, api, errorsOnly, onStop, onRestart, notify, onBack }) {
           // { runId, text, offset, ready, autoScroll, hideProgress, progCount, path, error }
           const [con, setCon] = useState(() => ({ runId, text: '', offset: null, ready: false, autoScroll: true }))
           const [logQuery, setLogQuery] = useState('')
-          const [onlyErrors, setOnlyErrors] = useState(false)
+          const [onlyErrors, setOnlyErrors] = useState(Boolean(errorsOnly))
           const conBodyRef = useRef(null)
           const conStateRef = useRef(con)
           // 缓存上一次日志文本对应的渲染结果：非日志变化（busy/状态/父级重绘）不再 split 300KB

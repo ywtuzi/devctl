@@ -877,6 +877,36 @@ window.__ModuleLoader__.load({
           'stopped': '{id} 已停止',
           'restart': '重启',
           'restarted': '{id} 已重启',
+          'recentRuns': '最近运行',
+          'rerun': '重跑',
+          'errorLog': '错误日志',
+          'runStatus.success': '成功',
+          'runStatus.failed': '失败',
+          'runStatus.stopped': '已停止',
+          'runStatus.timeout': '超时',
+          'runStatus.stale': '已过期',
+          'runStatus.exited': '已退出',
+          'copyPath': '复制路径',
+          'openDir': '打开目录',
+          'copyCommand': '复制命令',
+          'copyCommandTip': '复制默认任务的实际启动命令（与预演结果一致）',
+          'copyFail': '复制失败：{reason}',
+          'clipboardUnavailable': '当前环境不支持剪贴板',
+          'commandUnavailable': '没有可复制的命令',
+          'dirOpened': '已打开目录：{path}',
+          'dirOpenFail': '打开目录失败：{reason}',
+          'portCheck': '端口占用',
+          'portCheckTip': '检查端口 {port} 的占用进程',
+          'portFree': '端口 {port} 空闲',
+          'portOccupied': '端口 {port} 被占用：{owners}',
+          'portOccupiedUnknown': '端口 {port} 被占用，未能识别占用进程',
+          'portNoPort': '该项目未识别到可用端口',
+          'portCheckFail': '端口检查失败：{reason}',
+          'stopAll': '停止全部',
+          'stopAllConfirm': '确认停止全部实例？',
+          'stopAllHint': '将停止 {n} 个运行中 / 打包中实例，且不会自动重启。',
+          'stopAllDone': '已停止 {n} 个实例',
+          'stopAllNone': '没有可停止的实例',
           'logFilterPh': '过滤日志…',
           'logFilterHint': '只过滤当前已加载日志的尾部（最多 1500 行）',
           'logOnlyErrors': '只看错误',
@@ -1111,6 +1141,36 @@ window.__ModuleLoader__.load({
           'stopped': '{id} stopped',
           'restart': 'Restart',
           'restarted': '{id} restarted',
+          'recentRuns': 'Recent runs',
+          'rerun': 'Rerun',
+          'errorLog': 'Error log',
+          'runStatus.success': 'success',
+          'runStatus.failed': 'failed',
+          'runStatus.stopped': 'stopped',
+          'runStatus.timeout': 'timeout',
+          'runStatus.stale': 'stale',
+          'runStatus.exited': 'exited',
+          'copyPath': 'Copy path',
+          'openDir': 'Open folder',
+          'copyCommand': 'Copy command',
+          'copyCommandTip': 'Copy the default task command (same as preview)',
+          'copyFail': 'Copy failed: {reason}',
+          'clipboardUnavailable': 'Clipboard is not available',
+          'commandUnavailable': 'No command to copy',
+          'dirOpened': 'Opened folder: {path}',
+          'dirOpenFail': 'Failed to open folder: {reason}',
+          'portCheck': 'Port check',
+          'portCheckTip': 'Check what is using port {port}',
+          'portFree': 'Port {port} is free',
+          'portOccupied': 'Port {port} is in use: {owners}',
+          'portOccupiedUnknown': 'Port {port} is in use (owner unknown)',
+          'portNoPort': 'No port detected for this project',
+          'portCheckFail': 'Port check failed: {reason}',
+          'stopAll': 'Stop all',
+          'stopAllConfirm': 'Stop all instances?',
+          'stopAllHint': 'This stops {n} running / building instances and does not restart them.',
+          'stopAllDone': 'Stopped {n} instances',
+          'stopAllNone': 'No instances to stop',
           'logFilterPh': 'Filter logs…',
           'logFilterHint': 'Filters only the loaded log tail (up to 1500 lines)',
           'logOnlyErrors': 'Errors only',
@@ -1419,6 +1479,15 @@ window.__ModuleLoader__.load({
 
         // 面板根：/projects 拉一次、/status 3s 轮询，busy 与 toast 在这里，view 路由（list / git / console）+ 确认抽屉意图；
         // 各视图的内部状态由视图组件自己持有，根只下发数据与动作回调
+        function StopAllDrawer({ count, busy, onClose, onConfirm }) {
+          return drawerWith(onClose, h('div', { className: 'devctl-drawer', style: styles.drawer },
+            h('div', { style: styles.confirmTitle }, t('stopAllConfirm')),
+            h('div', { style: { ...styles.meta, marginBottom: 8 } }, tf('stopAllHint', { n: count })),
+            h('div', { style: styles.actions },
+              h('button', { style: styles.btn, onClick: onClose }, t('cancel')),
+              h('button', { style: { ...styles.btn, ...styles.btnStop }, disabled: busy, onClick: onConfirm }, t('stopAll')))))
+        }
+
         function Panel({ sessionId }) {
           // 本 tab 的全部请求都绑定到所属会话：sessionId 是宿主注入的标准 prop（sidebar.right.pane.tab）
           const api = {
@@ -1454,6 +1523,7 @@ window.__ModuleLoader__.load({
           const [view, setView] = useState({ name: 'list' })
           // 确认抽屉的执行意图 { mode, project, task }；预演计划与模块/环境作用域由 ConfirmDrawer 自己持有
           const [confirm, setConfirm] = useState(null)
+          const [stopAllAsk, setStopAllAsk] = useState(false)
           // git 详情的客户端内存缓存：跨 GitPanel 挂载保留，重开同一项目先用上次快照渲染再静默刷新
           const gitDetailMem = useRef(new Map())
           // tab 根节点引用：keepMounted 后隐藏靠 display:none，轮询前用它判可见性
@@ -1535,6 +1605,60 @@ window.__ModuleLoader__.load({
             })
             if (openConsole && nextRunId) setView({ name: 'console', runId: nextRunId })
           }
+          const stopAll = async () => {
+            await act('__stop_all__', async () => {
+              const r = await api.post('/stop', { all: true })
+              const results = Array.isArray(r && r.results) ? r.results : []
+              if (!results.length) return { text: t('stopAllNone') }
+              const o = stopOutcome(results, { platform: isWin ? 'win32' : 'posix', t })
+              if (!o.ok) throw new Error(o.message)
+              return { text: tf('stopAllDone', { n: results.length }) + (o.warning ? ` · ${o.warning}` : '') }
+            })
+          }
+          const copyText = async (text) => {
+            if (typeof navigator === 'undefined' || !navigator.clipboard || typeof navigator.clipboard.writeText !== 'function') {
+              throw new Error(t('clipboardUnavailable'))
+            }
+            await navigator.clipboard.writeText(text)
+          }
+          const quickCopy = async (loadText) => {
+            try {
+              const text = await loadText()
+              if (!text) throw new Error(t('commandUnavailable'))
+              await copyText(text)
+              notify({ text: t('copied') })
+            } catch (e) {
+              notify({ error: tf('copyFail', { reason: errorSummary(e && e.message, 300) }) })
+            }
+          }
+          const copyProjectPath = (p) => quickCopy(async () => {
+            const r = await api.call(`/project-path?id=${encodeURIComponent(p.id)}`)
+            return r && r.path
+          })
+          const copyProjectCommand = (p) => quickCopy(async () => {
+            const plan = await api.post('/preview', { id: p.id })
+            return plan && (plan.display || [plan.cmd, ...(plan.args || [])].join(' '))
+          })
+          const openProjectDir = async (p) => {
+            try {
+              const r = await api.post('/open-project-dir', { id: p.id })
+              notify({ text: tf('dirOpened', { path: (r && r.path) || p.id }) })
+            } catch (e) {
+              notify({ error: tf('dirOpenFail', { reason: errorSummary(e && e.message, 300) }) })
+            }
+          }
+          const checkProjectPort = async (p, port) => {
+            try {
+              const q = `id=${encodeURIComponent(p.id)}${port ? `&port=${encodeURIComponent(port)}` : ''}`
+              const r = await api.call(`/port-check?${q}`)
+              if (!r || !r.port) { notify({ error: t('portNoPort') }); return }
+              if (r.free) { notify({ text: tf('portFree', { port: r.port }) }); return }
+              const owners = (r.owners || []).map((o) => `${o.name || '?'} (PID ${o.pid ?? '?'})`).join(', ')
+              notify({ error: owners ? tf('portOccupied', { port: r.port, owners }) : tf('portOccupiedUnknown', { port: r.port }) })
+            } catch (e) {
+              notify({ error: tf('portCheckFail', { reason: errorSummary(e && e.message, 300) }) })
+            }
+          }
           const toggleMember = (id, mode) =>
             act(id, async () => {
               const r = await api.post(mode === 'exclude' ? '/exclude' : '/include', { id })
@@ -1579,7 +1703,10 @@ window.__ModuleLoader__.load({
             })
           }
           const openGit = (id) => { setConfirm(null); setView({ name: 'git', id }) }
-          const openConsole = (runId) => { setConfirm(null); setView({ name: 'console', runId }) }
+          const openConsole = (runId, opts = {}) => {
+            setConfirm(null)
+            setView({ name: 'console', runId, errorsOnly: Boolean(opts && opts.onlyErrors) })
+          }
           const backToList = () => setView({ name: 'list' })
           const refresh = () => { setConfirm(null); backToList(); loadProjects(); loadStatus() }
           const openConfig = async () => {
@@ -1616,6 +1743,12 @@ window.__ModuleLoader__.load({
               h('div', { style: { display: 'flex', gap: 6 } },
                 h('button', {
                   style: styles.btn,
+                  disabled: !running.length || Boolean(busy),
+                  title: t('stopAllConfirm'),
+                  onClick: () => setStopAllAsk(true),
+                }, t('stopAll')),
+                h('button', {
+                  style: styles.btn,
                   title: t('openConfigTip'),
                   onClick: openConfig,
                 }, '⚙'),
@@ -1625,9 +1758,11 @@ window.__ModuleLoader__.load({
             // 不参与布局，隐藏它不影响下层排版）
             h(ProjectList, {
               hidden: view.name !== 'list',
-              projects, excluded, gitBranches, gitKnown, loading, busy, idx, lastBuild,
+              projects, excluded, gitBranches, gitKnown, loading, busy, idx, lastBuild, recent,
               onAction: requestAction, onStop: stop, onRestart: restart, onToggleMember: toggleMember,
               onOpenConsole: openConsole, onOpenGit: openGit,
+              onCopyPath: copyProjectPath, onCopyCommand: copyProjectCommand,
+              onOpenDir: openProjectDir, onPortCheck: checkProjectPort,
             }),
             view.name === 'git'
               ? h(GitPanel, {
@@ -1637,11 +1772,19 @@ window.__ModuleLoader__.load({
               : null,
             view.name === 'console'
               ? h(Console, {
-                  runId: view.runId, running, recent, idx, busy, isVisible, api,
+                  key: view.runId, runId: view.runId, running, recent, idx, busy, isVisible, api,
+                  errorsOnly: Boolean(view.errorsOnly),
                   onStop: stop, onRestart: restart, notify, onBack: backToList,
                 })
               : null,
             h(NoticeBar, { notices, onDismiss: dismissNotice }),
+            stopAllAsk
+              ? h(StopAllDrawer, {
+                  count: running.length, busy: Boolean(busy),
+                  onClose: () => setStopAllAsk(false),
+                  onConfirm: () => { setStopAllAsk(false); stopAll() },
+                })
+              : null,
             confirm
               ? h(ConfirmDrawer, {
                   req: confirm, quickRun, api,
@@ -1652,7 +1795,7 @@ window.__ModuleLoader__.load({
         // 项目列表：搜索框、运行中/打包中实例行、分组折叠、项目行与任务 chips、已剔除区；
         // 搜索词 / 展开项 / 折叠分组是本地状态，所有动作经回调交给 Panel
         // hidden：被 git/控制台覆盖层挡住时只隐藏不卸载，保住搜索词与展开态
-        function ProjectList({ hidden, projects, excluded, gitBranches, gitKnown, loading, busy, idx, lastBuild, onAction, onStop, onRestart, onToggleMember, onOpenConsole, onOpenGit }) {
+        function ProjectList({ hidden, projects, excluded, gitBranches, gitKnown, loading, busy, idx, lastBuild, recent, onAction, onStop, onRestart, onToggleMember, onOpenConsole, onOpenGit, onCopyPath, onCopyCommand, onOpenDir, onPortCheck }) {
           const [query, setQuery] = useState('')
           const [expanded, setExpanded] = useState(null)
           // 分组折叠（localStorage 记忆）：项目多时收起不关心的组
@@ -1700,6 +1843,55 @@ window.__ModuleLoader__.load({
                 style: { ...styles.btn, ...styles.btnStop }, disabled: busy === r.runId,
                 onClick: () => onStop(r, okText),
               }, t('stop')))
+          const isErrorStatus = (status) => status === 'failed' || status === 'timeout' || status === 'stale'
+          const statusLabel = (status) => { const key = `runStatus.${status}`; const v = t(key); return v === key ? status : v }
+          const recentRow = (r) => {
+            const taskDef = idx.taskDefOf(r.projectId, r.task)
+            const canRerun = Boolean(taskDef && taskDef.kind === 'run')
+            const bad = isErrorStatus(r.status)
+            const ok = r.status === 'success' || r.status === 'exited'
+            const color = bad ? 'var(--dsw-alias-state-error-primary)' : ok ? 'var(--dsw-alias-state-success-primary)' : 'var(--dsw-alias-label-secondary)'
+            const when = r.startedAt ? new Date(r.startedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : ''
+            return h('div', { key: `recent-${r.runId}`, style: styles.row, className: 'devctl-recent-row' },
+              h('div', { style: { ...styles.name, display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 } },
+                h('span', { style: { ...styles.dot, background: color, flexShrink: 0 } }),
+                h('span', { style: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, `${r.projectId} · ${r.task}`),
+                h('span', { style: { ...styles.meta, flexShrink: 0 } }, `${statusLabel(r.status)}${r.durationMs ? ` · ${fmt(Math.round(r.durationMs / 1000))}` : ''}${when ? ` · ${when}` : ''}`)),
+              h('button', {
+                style: bad ? { ...styles.btn, ...styles.btnGhost, color: 'var(--dsw-alias-state-error-primary)' } : styles.btn,
+                onClick: () => onOpenConsole(r.runId, { onlyErrors: bad }),
+              }, bad ? t('errorLog') : t('console')),
+              canRerun
+                ? h('button', {
+                    style: { ...styles.btn, ...styles.btnGhost }, disabled: busy === r.runId,
+                    onClick: () => onRestart(r),
+                  }, t('rerun'))
+                : null)
+          }
+          const quickActionsRow = (p, live) => {
+            const port = (live && live.port) || p.basePort || null
+            return h('div', { key: 'quick', style: { display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 6 } },
+              h('button', {
+                style: { ...styles.btn, ...styles.btnGhost, fontSize: 10, padding: '1px 8px' },
+                onClick: () => onCopyPath(p),
+              }, t('copyPath')),
+              h('button', {
+                style: { ...styles.btn, ...styles.btnGhost, fontSize: 10, padding: '1px 8px' },
+                onClick: () => onOpenDir(p),
+              }, t('openDir')),
+              h('button', {
+                style: { ...styles.btn, ...styles.btnGhost, fontSize: 10, padding: '1px 8px' },
+                title: t('copyCommandTip'),
+                onClick: () => onCopyCommand(p),
+              }, t('copyCommand')),
+              port
+                ? h('button', {
+                    style: { ...styles.btn, ...styles.btnGhost, fontSize: 10, padding: '1px 8px' },
+                    title: tf('portCheckTip', { port }),
+                    onClick: () => onPortCheck(p, port),
+                  }, t('portCheck'))
+                : null)
+          }
           const rows = []
           if (runInstances.length) {
             rows.push(h('div', { key: 'h-run', style: styles.liveTitle }, `${t('running')} ${runInstances.length}`))
@@ -1708,6 +1900,15 @@ window.__ModuleLoader__.load({
           if (buildInstances.length) {
             rows.push(h('div', { key: 'h-build', style: styles.liveTitle }, `${t('building')} ${buildInstances.length}`))
             for (const r of buildInstances) rows.push(liveRow(`build-${r.runId}`, r, tf('buildAborted', { id: r.projectId })))
+          }
+          const activeIds = new Set([...runInstances, ...buildInstances].map((r) => r.runId))
+          const visibleIds = new Set(visible.map((p) => p.id))
+          const recentItems = (recent || [])
+            .filter((r) => r && r.runId && !activeIds.has(r.runId) && visibleIds.has(r.projectId))
+            .slice(0, 5)
+          if (recentItems.length) {
+            rows.push(h('div', { key: 'h-recent', style: styles.liveTitle }, `${t('recentRuns')} ${recentItems.length}`))
+            for (const r of recentItems) rows.push(recentRow(r))
           }
 
           if (loading && !projects.length) {
@@ -1765,9 +1966,10 @@ window.__ModuleLoader__.load({
                     p.id,
                     taskCount && !isOpen ? h('span', { style: { ...styles.meta, marginLeft: 6, fontSize: 10 }, title: t('more') }, '▾') : null,
                     last && !live && !building
-                      ? h('span', {
-                          style: last.status === 'success' ? styles.badgeOk : styles.badgeFail,
-                          title: `${last.status === 'success' ? t('buildOk') : t('buildFail')} · ${last.task}`,
+                      ? h('button', {
+                          style: { ...(last.status === 'success' ? styles.badgeOk : styles.badgeFail), border: 'none', background: 'transparent', padding: 0, cursor: 'pointer', font: 'inherit' },
+                          title: `${last.status === 'success' ? t('buildOk') : t('buildFail')} · ${last.task} · ${last.status === 'success' ? t('console') : t('errorLog')}`,
+                          onClick: (e) => { e.stopPropagation(); if (last.runId) onOpenConsole(last.runId, { onlyErrors: isErrorStatus(last.status) }) },
                         }, `${last.status === 'success' ? '✓' : '✗'} ${last.durationMs ? fmt(Math.round(last.durationMs / 1000)) : ''}`)
                       : null,
                     h('div', { style: styles.meta }, meta)),
@@ -1818,7 +2020,8 @@ window.__ModuleLoader__.load({
                           h('div', { key: plat },
                             h('div', { style: styles.taskGroupLabel },
                               t(`platform.${plat}`) === `platform.${plat}` ? plat : t(`platform.${plat}`)),
-                            h('div', { style: styles.chips }, tasks.map((tk) => chip(p, tk, kindOf(tk)))))))
+                            h('div', { style: styles.chips }, tasks.map((tk) => chip(p, tk, kindOf(tk))))))),
+                    quickActionsRow(p, live)
                 )
               }
             }
@@ -1971,11 +2174,11 @@ window.__ModuleLoader__.load({
 
         // 控制台：单个实例的实时日志（首拉 300 行 + 1.2s 增量 tail，webpack.Progress 心跳行入口即丢只计数）、
         // 进程状态与停止 / 打开链接 / 清屏 / 跟随；日志与跟随状态都是本地状态，关掉即丢
-        function Console({ runId, running, recent, idx, busy, isVisible, api, onStop, onRestart, notify, onBack }) {
+        function Console({ runId, running, recent, idx, busy, isVisible, api, errorsOnly, onStop, onRestart, notify, onBack }) {
           // { runId, text, offset, ready, autoScroll, hideProgress, progCount, path, error }
           const [con, setCon] = useState(() => ({ runId, text: '', offset: null, ready: false, autoScroll: true }))
           const [logQuery, setLogQuery] = useState('')
-          const [onlyErrors, setOnlyErrors] = useState(false)
+          const [onlyErrors, setOnlyErrors] = useState(Boolean(errorsOnly))
           const conBodyRef = useRef(null)
           const conStateRef = useRef(con)
           // 缓存上一次日志文本对应的渲染结果：非日志变化（busy/状态/父级重绘）不再 split 300KB

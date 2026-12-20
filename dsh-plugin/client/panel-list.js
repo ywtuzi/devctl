@@ -1,7 +1,7 @@
         // 项目列表：搜索框、运行中/打包中实例行、分组折叠、项目行与任务 chips、已剔除区；
         // 搜索词 / 展开项 / 折叠分组是本地状态，所有动作经回调交给 Panel
         // hidden：被 git/控制台覆盖层挡住时只隐藏不卸载，保住搜索词与展开态
-        function ProjectList({ hidden, projects, excluded, gitBranches, gitKnown, loading, busy, idx, lastBuild, onAction, onStop, onRestart, onToggleMember, onOpenConsole, onOpenGit }) {
+        function ProjectList({ hidden, projects, excluded, gitBranches, gitKnown, loading, busy, idx, lastBuild, recent, onAction, onStop, onRestart, onToggleMember, onOpenConsole, onOpenGit, onCopyPath, onCopyCommand, onOpenDir, onPortCheck }) {
           const [query, setQuery] = useState('')
           const [expanded, setExpanded] = useState(null)
           // 分组折叠（localStorage 记忆）：项目多时收起不关心的组
@@ -49,6 +49,55 @@
                 style: { ...styles.btn, ...styles.btnStop }, disabled: busy === r.runId,
                 onClick: () => onStop(r, okText),
               }, t('stop')))
+          const isErrorStatus = (status) => status === 'failed' || status === 'timeout' || status === 'stale'
+          const statusLabel = (status) => { const key = `runStatus.${status}`; const v = t(key); return v === key ? status : v }
+          const recentRow = (r) => {
+            const taskDef = idx.taskDefOf(r.projectId, r.task)
+            const canRerun = Boolean(taskDef && taskDef.kind === 'run')
+            const bad = isErrorStatus(r.status)
+            const ok = r.status === 'success' || r.status === 'exited'
+            const color = bad ? 'var(--dsw-alias-state-error-primary)' : ok ? 'var(--dsw-alias-state-success-primary)' : 'var(--dsw-alias-label-secondary)'
+            const when = r.startedAt ? new Date(r.startedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : ''
+            return h('div', { key: `recent-${r.runId}`, style: styles.row, className: 'devctl-recent-row' },
+              h('div', { style: { ...styles.name, display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 } },
+                h('span', { style: { ...styles.dot, background: color, flexShrink: 0 } }),
+                h('span', { style: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, `${r.projectId} · ${r.task}`),
+                h('span', { style: { ...styles.meta, flexShrink: 0 } }, `${statusLabel(r.status)}${r.durationMs ? ` · ${fmt(Math.round(r.durationMs / 1000))}` : ''}${when ? ` · ${when}` : ''}`)),
+              h('button', {
+                style: bad ? { ...styles.btn, ...styles.btnGhost, color: 'var(--dsw-alias-state-error-primary)' } : styles.btn,
+                onClick: () => onOpenConsole(r.runId, { onlyErrors: bad }),
+              }, bad ? t('errorLog') : t('console')),
+              canRerun
+                ? h('button', {
+                    style: { ...styles.btn, ...styles.btnGhost }, disabled: busy === r.runId,
+                    onClick: () => onRestart(r),
+                  }, t('rerun'))
+                : null)
+          }
+          const quickActionsRow = (p, live) => {
+            const port = (live && live.port) || p.basePort || null
+            return h('div', { key: 'quick', style: { display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 6 } },
+              h('button', {
+                style: { ...styles.btn, ...styles.btnGhost, fontSize: 10, padding: '1px 8px' },
+                onClick: () => onCopyPath(p),
+              }, t('copyPath')),
+              h('button', {
+                style: { ...styles.btn, ...styles.btnGhost, fontSize: 10, padding: '1px 8px' },
+                onClick: () => onOpenDir(p),
+              }, t('openDir')),
+              h('button', {
+                style: { ...styles.btn, ...styles.btnGhost, fontSize: 10, padding: '1px 8px' },
+                title: t('copyCommandTip'),
+                onClick: () => onCopyCommand(p),
+              }, t('copyCommand')),
+              port
+                ? h('button', {
+                    style: { ...styles.btn, ...styles.btnGhost, fontSize: 10, padding: '1px 8px' },
+                    title: tf('portCheckTip', { port }),
+                    onClick: () => onPortCheck(p, port),
+                  }, t('portCheck'))
+                : null)
+          }
           const rows = []
           if (runInstances.length) {
             rows.push(h('div', { key: 'h-run', style: styles.liveTitle }, `${t('running')} ${runInstances.length}`))
@@ -57,6 +106,15 @@
           if (buildInstances.length) {
             rows.push(h('div', { key: 'h-build', style: styles.liveTitle }, `${t('building')} ${buildInstances.length}`))
             for (const r of buildInstances) rows.push(liveRow(`build-${r.runId}`, r, tf('buildAborted', { id: r.projectId })))
+          }
+          const activeIds = new Set([...runInstances, ...buildInstances].map((r) => r.runId))
+          const visibleIds = new Set(visible.map((p) => p.id))
+          const recentItems = (recent || [])
+            .filter((r) => r && r.runId && !activeIds.has(r.runId) && visibleIds.has(r.projectId))
+            .slice(0, 5)
+          if (recentItems.length) {
+            rows.push(h('div', { key: 'h-recent', style: styles.liveTitle }, `${t('recentRuns')} ${recentItems.length}`))
+            for (const r of recentItems) rows.push(recentRow(r))
           }
 
           if (loading && !projects.length) {
@@ -114,9 +172,10 @@
                     p.id,
                     taskCount && !isOpen ? h('span', { style: { ...styles.meta, marginLeft: 6, fontSize: 10 }, title: t('more') }, '▾') : null,
                     last && !live && !building
-                      ? h('span', {
-                          style: last.status === 'success' ? styles.badgeOk : styles.badgeFail,
-                          title: `${last.status === 'success' ? t('buildOk') : t('buildFail')} · ${last.task}`,
+                      ? h('button', {
+                          style: { ...(last.status === 'success' ? styles.badgeOk : styles.badgeFail), border: 'none', background: 'transparent', padding: 0, cursor: 'pointer', font: 'inherit' },
+                          title: `${last.status === 'success' ? t('buildOk') : t('buildFail')} · ${last.task} · ${last.status === 'success' ? t('console') : t('errorLog')}`,
+                          onClick: (e) => { e.stopPropagation(); if (last.runId) onOpenConsole(last.runId, { onlyErrors: isErrorStatus(last.status) }) },
                         }, `${last.status === 'success' ? '✓' : '✗'} ${last.durationMs ? fmt(Math.round(last.durationMs / 1000)) : ''}`)
                       : null,
                     h('div', { style: styles.meta }, meta)),
@@ -167,7 +226,8 @@
                           h('div', { key: plat },
                             h('div', { style: styles.taskGroupLabel },
                               t(`platform.${plat}`) === `platform.${plat}` ? plat : t(`platform.${plat}`)),
-                            h('div', { style: styles.chips }, tasks.map((tk) => chip(p, tk, kindOf(tk)))))))
+                            h('div', { style: styles.chips }, tasks.map((tk) => chip(p, tk, kindOf(tk))))))),
+                    quickActionsRow(p, live)
                 )
               }
             }
