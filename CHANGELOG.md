@@ -68,7 +68,7 @@
   已跟踪文件 / ignored 文件 / 越界路径不再能通过 `untracked=1` 读出内容。未跟踪行数统计也改为不跟随符号链接。
 - 公开核心的分支操作（switch / delete / merge / update / create）在核心层调用 `isSafeBranch` 校验，不再只依赖路由层。
 
-## dsh-devctl-panel 2.3.1 — 2026-12-10
+## dsh-devctl-panel 2.3.1 — 2026-12-22
 
 ### Fixed
 

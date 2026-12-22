@@ -80,7 +80,7 @@ node /path/to/devctl/bin/devctl.js build my-api-service
 ## 当前发布状态
 
 - 新接手者先读 [HANDOFF.md](HANDOFF.md)。
-- Git tag：`devctl-v0.2.0` ~ `devctl-v0.6.0`、`dsh-devctl-panel-v2.0.0` ~ `dsh-devctl-panel-v2.3.0`（插件 2.3.1 尚未打 tag）；推 tag 后 CI 自动构建插件 bundle 并创建 GitHub Release
+- Git tag：`devctl-v0.2.0` ~ `devctl-v0.6.0`、`dsh-devctl-panel-v2.0.0` ~ `dsh-devctl-panel-v2.3.1`；推 tag 后 CI 自动构建插件 bundle 并创建 GitHub Release
   （附 bundle zip 与 release notes）。
 - 核心 npm 包名已规划为 `@ywtuzi/devctl`，`npm publish --dry-run` 已通过，但**尚未发布到 npm**。
 - 当前推荐直接从 Git 签出运行，或使用 `npm link` 本地链接；不需要 npm 账号。
