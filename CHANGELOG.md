@@ -3,6 +3,16 @@
 本仓有两个独立发版的项目：核心 `devctl` 与 DSH 面板插件 `dsh-devctl-panel`。
 版本号互不同步：插件只承诺核心的 `API_VERSION`（见 `src/api.js`）。
 
+## 未发布（devctl 核心）
+
+### Fixed
+
+- **构建刚起步就被判「已过期」**：`buildTask` 原来先写 `running` 再 spawn、之后才补 pid，
+  这几十到几百毫秒的窗口被 status 自愈当成「running 但进程已死」写成 `stale`，而收尾会保留 `stale`——
+  面板点完构建立刻刷新一次 `/status` 就能命中，构建跑到 BUILD SUCCESS / exit 0 仍显示「已过期」。
+  现在构建先写 `starting`，spawn 后连同 pid 一起翻 `running`；自愈侧对 `running`-无-pid 记录给 10s 宽限兜底。
+  构建在 `starting` 期间被 stop 时，spawn 完成后补杀整棵进程树，不再留下停不掉的子进程。
+
 ## 未发布（feature/git-panel-fixes）
 
 ### Added

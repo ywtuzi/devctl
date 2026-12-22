@@ -166,6 +166,16 @@ try {
   assert.equal(readRecord(root, runningRecord.runId).status, 'stopped')
   assert.equal(readStatus(root).running.length, 0)
 
+  // running 但尚未写 pid（build 先写 running、spawn 后才补 pid）：刚起步的不能被自愈成 stale，
+  // 超过宽限仍未上报 pid 的才收尾（回归：面板点构建后立刻拉 /status，构建跑到完一直显示「已过期」）
+  const noPidId = runIdFor('nopid-project', 'build')
+  writeRecord(root, noPidId, { runId: noPidId, projectId: 'nopid-project', task: 'build', status: 'running', startedAt: new Date().toISOString() })
+  assert.equal(readRecord(root, noPidId).status, 'running')
+  assert.equal(readStatus(root).running.some((r) => r.runId === noPidId), false)
+  writeRecord(root, noPidId, { startedAt: new Date(Date.now() - 60_000).toISOString() })
+  assert.equal(readStatus(root).healed.some((h) => h.runId === noPidId), true)
+  assert.equal(readRecord(root, noPidId).status, 'stale')
+
   // 一键重启（停止记录 → 重跑）与运行中重启（先安全停旧进程，再起新进程，不复用旧 pid）
   const restarted = await restartRun({ root, config, projects: [project], target: runningRecord.runId })
   assert.notEqual(restarted.runId, runningRecord.runId)
