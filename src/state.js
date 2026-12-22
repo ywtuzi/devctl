@@ -126,6 +126,12 @@ export function listRecords(root) {
 
 /* ------------------------------ 运行态自愈 ------------------------------ */
 
+/** startedAt 是否仍在宽限期内；解析失败按超龄处理（交给调用方按死记录收尾）。 */
+function withinGrace(startedAt, graceMs, now) {
+  const started = Date.parse(startedAt || '')
+  return Number.isFinite(started) && now - started < graceMs
+}
+
 /**
  * 把「status=running 但进程已经不在了」的记录纠正成 stale。
  * 不纠正的后果：status 把它当运行中（● 图标），logs -f 会永远等下去，
@@ -135,7 +141,7 @@ export function listRecords(root) {
  * 这条记录既不显示（status 过滤 starting）又不会被 GC（原来无条件保留），
  * 会永久占着 runId，logs -f 对着它死等。超过 grace 就判 stale。
  */
-export function reconcileRecords(root, { startingGraceMs = 120 * 1000 } = {}) {
+export function reconcileRecords(root, { startingGraceMs = 120 * 1000, pidGraceMs = 10 * 1000 } = {}) {
   const changed = []
   const now = Date.now()
   for (const r of listRecords(root)) {
@@ -147,6 +153,10 @@ export function reconcileRecords(root, { startingGraceMs = 120 * 1000 } = {}) {
       continue
     }
     if (r.status !== 'running') continue
+    // running 但还没写 pid（build 先写 running、spawn 之后再补 pid，中间有几十到几百毫秒）：
+    // 这不是「进程不在」。不给宽限的话，一次恰好落进窗口的 status 轮询就会把刚起步的构建误判成 stale，
+    // 而 close 处理器会保留 stale，构建跑完也显示「已过期」。
+    if (!r.pid && withinGrace(r.startedAt, pidGraceMs, now)) continue
     if (r.pid && isAlive(r.pid)) continue
     writeRecord(root, r.runId, { status: 'stale', endedAt: new Date().toISOString() })
     changed.push({ runId: r.runId, pid: r.pid || null })
@@ -351,7 +361,7 @@ export function readLogTail(root, runId, lines = 120) {
  * heal=true 时顺手把「status=running 但进程已不在」的记录纠正成 stale，
  * 只有真的不一致才写盘（正常轮询是零写入）。
  */
-export function readStatus(root, { recentLimit = 20, heal = true, startingGraceMs = 120 * 1000 } = {}) {
+export function readStatus(root, { recentLimit = 20, heal = true, startingGraceMs = 120 * 1000, pidGraceMs = 10 * 1000 } = {}) {
   const recs = listRecords(root)
   const running = []
   const healed = []
@@ -368,6 +378,8 @@ export function readStatus(root, { recentLimit = 20, heal = true, startingGraceM
       continue
     }
     if (r.status !== 'running') continue
+    // 同 reconcileRecords：running 无 pid 且仍在宽限期内，视为「pid 尚未上报」，不自愈也不列入运行中
+    if (!r.pid && withinGrace(r.startedAt, pidGraceMs, now)) continue
     if (isAlive(r.pid)) {
       running.push(r)
       continue

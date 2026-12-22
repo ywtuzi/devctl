@@ -22,6 +22,7 @@ const FILES = [
   'state.mjs',
   'daemon.mjs',
   'lifecycle.mjs',
+  'build-starting.mjs',
   'api.mjs',
   'tmp-cleanup.mjs',
   'record-race.mjs',

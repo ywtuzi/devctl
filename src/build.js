@@ -31,7 +31,9 @@ export function buildTask({ root, project, taskName, config, json, onData, timeo
     projectId: project.id,
     task: taskName,
     cwd: project.absPath,
-    status: 'running',
+    // 先 starting，spawn 之后再连同 pid 一起翻成 running：running 的语义是「pid 已知」。
+    // 否则 running-无-pid 的几十到几百毫秒窗口会被 status 自愈当成进程已死（state.js 对此另有宽限兜底）。
+    status: 'starting',
     startedAt: new Date(startedAt).toISOString(),
     cmd: [spec.cmd, ...spec.args].join(' '),
     encoding: spec.encoding,
@@ -69,10 +71,16 @@ export function buildTask({ root, project, taskName, config, json, onData, timeo
       return resolve({ runId, exitCode: -1, status: 'failed', error: message, durationMs: 0, tail, logPath })
     }
 
+    // spawn 期间记录还是 starting、没有 pid，这时的 stop 只能先标 stopped 而杀不掉进程；
+    // 这里补收尾：保留 stopped 并杀掉刚拉起的整棵树，close 处理器会沿用 stopped。
+    const before = readRecord(root, runId)
+    const stoppedWhileStarting = Boolean(before && before.status === 'stopped')
     writeRecord(root, runId, {
       pid: child.pid,
       pidIdentity: processIdentity(child.pid),
+      ...(stoppedWhileStarting ? {} : { status: 'running' }),
     })
+    if (stoppedWhileStarting) killTree(child.pid)
 
     const handle = (chunk, isErr) => {
       const text = decode(chunk)

@@ -141,7 +141,9 @@ Maven 默认 Windows GBK、POSIX UTF-8，可由 `toolchain.mavenEncoding` 覆盖
 `starting` / `running` / `exited` / `failed` / `stopped` / `timeout` / `stale`。
 
 - 由核心 `readStatus()` / `reconcileRecords()` 统一产出与自愈：`running` 但进程已死、
-  或 `starting` 超过宽限期 → 一律纠正成 `stale`。
+  或 `starting` 超过宽限期 → 一律纠正成 `stale`。`running` 的语义是 **pid 已知**：构建先写
+  `starting`，spawn 后才连同 pid 翻成 `running`；`running` 却没有 pid 的记录只给 10s 宽限
+  （防的是旧记录 / 写完 running 就死的进程），不再一看到就判死。
 - **没有 `lost`**：面板曾自己写 `lost`，CLI 只认 `stale`，同一份记录两套说法，
   `logs -f` 会对着它永远等下去。
 
