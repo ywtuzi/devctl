@@ -3,7 +3,7 @@
 本仓有两个独立发版的项目：核心 `devctl` 与 DSH 面板插件 `dsh-devctl-panel`。
 版本号互不同步：插件只承诺核心的 `API_VERSION`（见 `src/api.js`）。
 
-## 未发布（feature/git-panel-fixes）
+## dsh-devctl-panel 2.3.1 — 2026-12-10
 
 ### Added
 

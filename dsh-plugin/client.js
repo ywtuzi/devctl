@@ -1509,9 +1509,13 @@ window.__ModuleLoader__.load({
           // toast 栈：支持多条堆叠；错误/带撤销的保留，成功/提示类 4s 自动消失
           const [notices, setNotices] = useState([])
           const noticeSeq = useRef(0)
+          // 调用方两种传法都要认：纯字符串 = 成功提示，{ text | error, undo? } = 带类型的条目。
+          // 直接展开字符串会得到 { 0: 'h', 1: 's', … }（没有 text），渲染出来就是一个空白提示窗。
           const notify = useCallback((n) => {
             const id = ++noticeSeq.current
-            setNotices((list) => [...list.slice(-3), { id, ...n }])
+            const notice = typeof n === 'string' ? { text: n } : n
+            if (!notice || (!notice.text && !notice.error)) return
+            setNotices((list) => [...list.slice(-3), { id, ...notice }])
             if (!n.error && !n.undo) {
               setTimeout(() => setNotices((list) => list.filter((x) => x.id !== id)), 4000)
             }

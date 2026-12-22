@@ -126,7 +126,7 @@ Maven 默认 Windows GBK、POSIX UTF-8，可由 `toolchain.mavenEncoding` 覆盖
 
 - **Tier 0 分支速览**：`readBranchFast()` 直读 `.git/HEAD`（支持 worktree/submodule 的
   `.git` 文件、子目录向上找仓库根），随 `/projects` 热路径返回，零 spawn。
-- **Tier 1 按需详情**：`gitSnapshot()` 并行跑 `status -sb -unormal` / `for-each-ref` /
+- **Tier 1 按需详情**：`gitSnapshot()` 并行跑 `status -sb -uall` / `for-each-ref` /
   `--numstat`；**用户点开该项目的 git 面板才执行**，30s 缓存。
 - **Tier 2 显式操作**：fetch / pull --ff-only / switch / create / upstream / update / delete / merge /
   abort / stage / unstage / commit / push，面板一律先预演（展示真实命令）确认后经 CLI 执行，
@@ -189,7 +189,7 @@ Maven 默认 Windows GBK、POSIX UTF-8，可由 `toolchain.mavenEncoding` 覆盖
 | `src/ui.js` | 表格与颜色（CLI 展示层，不属于公开 API） |
 | `dsh-plugin/core.js` | 插件侧：定位并加载核心 `src/api.js` |
 | `dsh-plugin/index.js` | 插件侧：HTTP 路由 + 宿主适配 + 缓存/并发 |
-| `dsh-plugin/client/` | 面板 UI 源文件：`_head.js` / `logic.js`（纯逻辑，ESM，node 直接测试）/ `http.js` / `css.js` / `locale.js` / `styles.js` / `dock-entry.js` / `panel*.js`（Panel 函数体片段）/ `_tail.js`。除 `logic.js` 外都是 `client.js` 的逐字片段，拼接后仍在同一作用域 |
+| `dsh-plugin/client/` | 面板 UI 源文件：`_head.js` / `logic.js`（纯逻辑，ESM，node 直接测试）/ `http.js` / `css.js` / `locale.js` / `styles.js` / `dock-entry.js` / `ui.js` / `panel*.js`（Panel 函数体片段）/ `git-*.js` / `_tail.js`。除 `logic.js` 外都是 `client.js` 的逐字片段，拼接后仍在同一作用域 |
 | `dsh-plugin/client.js` | 插件侧：面板 UI（DSH `__ModuleLoader__` 格式）。**生成物**：`scripts/build-client.mjs` 按固定顺序拼接 `client/`（`logic.js` 去 export 后内联到顶部），继续提交入库；`npm run client:sync` 重新生成，`client:check` 校验一致 |
 
 ## 扩展点

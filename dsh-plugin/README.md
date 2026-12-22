@@ -30,7 +30,7 @@ DeepSeek Harness（DSH）的悬浮面板插件，是 [devctl](../README.md) 的 
 `src/api.js`（`API_VERSION` 版本化）。仓库里也**不带核心源码副本**——
 `scripts/build-plugin-bundle.mjs` 在发布时才把核心复制进 `vendor/`。
 
-> 当前插件 `2.3.0`；核心 `@ywtuzi/devctl 0.6.0`
+> 当前插件 `2.3.1`；核心 `@ywtuzi/devctl 0.6.0`
 > **尚未发布到 npm**。因此当前优先使用方式 1（同仓 link）或方式 3（bundle）。
 
 `dsh-plugin/test/boundary.mjs` 会检查这条边界：插件只能 `import './core.js'` 与
@@ -277,6 +277,7 @@ node test/resolve.mjs     # 核心定位：6 个候选顺序 + 版本校验
 node test/logic.mjs       # client/logic.js：面板纯逻辑
 node test/http.mjs        # HTTP：鉴权 / 同源 / Content-Type
 node test/client-load.mjs # 生成的 client.js 能在 vm 里注册并渲染（Panel / 入口胶囊 / 空状态）
+node test/locale.mjs      # zh / en 两份 locale 的 key 一致，且 client/ 下无硬编码中文
 
 npm run client:sync       # 改了 client/ 之后重新生成 client.js（仓库根执行）
 npm run client:check      # CI：校验 client.js 与 client/ 一致
