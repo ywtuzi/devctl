@@ -3,17 +3,7 @@
 本仓有两个独立发版的项目：核心 `devctl` 与 DSH 面板插件 `dsh-devctl-panel`。
 版本号互不同步：插件只承诺核心的 `API_VERSION`（见 `src/api.js`）。
 
-## 未发布（devctl 核心）
-
-### Fixed
-
-- **构建刚起步就被判「已过期」**：`buildTask` 原来先写 `running` 再 spawn、之后才补 pid，
-  这几十到几百毫秒的窗口被 status 自愈当成「running 但进程已死」写成 `stale`，而收尾会保留 `stale`——
-  面板点完构建立刻刷新一次 `/status` 就能命中，构建跑到 BUILD SUCCESS / exit 0 仍显示「已过期」。
-  现在构建先写 `starting`，spawn 后连同 pid 一起翻 `running`；自愈侧对 `running`-无-pid 记录给 10s 宽限兜底。
-  构建在 `starting` 期间被 stop 时，spawn 完成后补杀整棵进程树，不再留下停不掉的子进程。
-
-## dsh-devctl-panel 2.3.1 — 2026-12-10
+## 未发布（main）
 
 ### Added
 
@@ -65,6 +55,22 @@
   `/git-commit` 的失败结果不再写入 5 分钟缓存，客户端把失败显示为错误而不是「无文件」。
 - **测试修复**：`update-branch.mjs` 从只打印 PASS/FAIL 改为真实断言；新增 `git-regressions.mjs` 覆盖子目录口径、
   未跟踪 diff 越权、新建分支；插件逻辑 / HTTP / VDOM 测试补计数、diff、创建预览、发布按钮场景。
+- **构建刚起步就被判「已过期」**：`buildTask` 原来先写 `running` 再 spawn、之后才补 pid，
+  这几十到几百毫秒的窗口被 status 自愈当成「running 但进程已死」写成 `stale`，而收尾会保留 `stale`——
+  面板点完构建立刻刷新一次 `/status` 就能命中，构建跑到 BUILD SUCCESS / exit 0 仍显示「已过期」。
+  现在构建先写 `starting`，spawn 后连同 pid 一起翻 `running`；自愈侧对 `running`-无-pid 记录给 10s 宽限兜底。
+  构建在 `starting` 期间被 stop 时，spawn 完成后补杀整棵进程树，不再留下停不掉的子进程。
+
+### Security
+
+- **未跟踪 diff 只读真实 untracked 文件**：核心先归一化路径并拒绝 `.git` 元数据（`normalizeRepoPath` 同样拦截），
+  检查真实路径仍在项目内、拒绝符号链接与非普通文件，再用 `git ls-files --others --exclude-standard` 确认它确实是未跟踪文件；
+  已跟踪文件 / ignored 文件 / 越界路径不再能通过 `untracked=1` 读出内容。未跟踪行数统计也改为不跟随符号链接。
+- 公开核心的分支操作（switch / delete / merge / update / create）在核心层调用 `isSafeBranch` 校验，不再只依赖路由层。
+
+## dsh-devctl-panel 2.3.1 — 2026-12-10
+
+### Fixed
 
 - **diff 抽屉不是从底部上滑，而是出现在滚动内容的某个位置**（`dsh-devctl-panel`）：抽屉挂在 git 面板根上，
   而这个根同时是 `overflowY:auto` 的滚动容器，`absolute bottom:0` 于是相对"可滚动内容"定位——从很靠下的
@@ -75,13 +81,6 @@
   「展开/收起这个分支的提交记录」，点提交的那一拍同时冒泡到分支行——表现就是「点提交没展开，分支反而收起了，
   再点一次分支才看到提交已展开」。记录区根节点现在 `stopPropagation`，记录区内的点击（提交行、加载骨架、
  作者行、空态文案）不再影响分支展开态；点分支行仍正常收起。`client-load.mjs` 补冒泡回归用例。
-
-### Security
-
-- **未跟踪 diff 只读真实 untracked 文件**：核心先归一化路径并拒绝 `.git` 元数据（`normalizeRepoPath` 同样拦截），
-  检查真实路径仍在项目内、拒绝符号链接与非普通文件，再用 `git ls-files --others --exclude-standard` 确认它确实是未跟踪文件；
-  已跟踪文件 / ignored 文件 / 越界路径不再能通过 `untracked=1` 读出内容。未跟踪行数统计也改为不跟随符号链接。
-- 公开核心的分支操作（switch / delete / merge / update / create）在核心层调用 `isSafeBranch` 校验，不再只依赖路由层。
 
 ## devctl 0.6.0 — 2026-12-07
 
