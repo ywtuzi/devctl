@@ -122,14 +122,14 @@ jobs:
         run: node scripts/release.mjs notes > release-notes.md
 
       - name: Upload plugin bundle
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v5
         with:
           name: dsh-devctl-panel-${{ github.ref_name }}
           path: dist/dsh-plugin
           if-no-files-found: error
 
       - name: Upload release notes
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v5
         with:
           name: release-notes-${{ github.ref_name }}
           path: release-notes.md
