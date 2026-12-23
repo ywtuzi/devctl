@@ -139,7 +139,7 @@ jobs:
       # 同一提交的两个 tag（devctl-vX / dsh-devctl-panel-vY）各建一个 Release，notes 相同。
       - name: Package plugin bundle
         run: |
-          cd dist && zip -qr "../dsh-devctl-panel-${{ github.ref_name }}.zip" dsh-plugin && cd ..
+          cd dist && zip -qr "../${{ github.ref_name }}.zip" dsh-plugin && cd ..
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -148,4 +148,4 @@ jobs:
             --title "${{ github.ref_name }}" \
             --notes-file release-notes.md \
             --verify-tag \
-            "dsh-devctl-panel-${{ github.ref_name }}.zip"
+            "${{ github.ref_name }}.zip"
