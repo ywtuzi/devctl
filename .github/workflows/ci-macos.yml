@@ -1,0 +1,53 @@
+# macOS 信息性检查：与 ci.yml 同触发、同步骤，但独立成工作流。
+# 原因：GitHub 托管 macOS runner 经常因容量拿不到机器，作业会被「取消」而非「失败」，
+# continue-on-error 兜不住；放在 ci.yml 里会让 run 随手气红绿，并连带跳过 Release。
+# 这里红了只红这一条，不影响 ci.yml 的结论与发版。
+name: CI (macOS, informational)
+
+on:
+  push:
+    branches:
+      - '**'
+    tags:
+      - 'v*'
+      - 'devctl-v*'
+      - 'dsh-devctl-panel-v*'
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test-macos:
+    name: Test (macos-latest)
+    runs-on: macos-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: 22
+
+      - name: Syntax check
+        run: npm run check:syntax
+
+      - name: Client logic block in sync
+        run: npm run client:check
+
+      - name: Core tests
+        run: npm test
+
+      - name: Plugin boundary tests
+        run: npm run plugin:test
+
+      - name: Verify npm package
+        run: npm pack --dry-run
+
+      - name: Verify release metadata
+        run: npm run release:check
+
+      - name: Verify plugin bundle
+        run: npm run plugin:bundle
