@@ -15,7 +15,9 @@ permissions:
 
 # 发版链路（release-artifact）只依赖 test（Windows + Ubuntu）。macOS 托管 runner 经常因容量
 # 拿不到机器而被取消（"not acquired by Runner even after multiple attempts"），
-# 若把它放进同一个矩阵，Release 会跟着一起被跳过；所以 macOS 单独成作业、不进 needs。
+# 若把它放进同一个矩阵，Release 会跟着一起被跳过；所以 macOS 单独成作业、不进 needs，
+# 并 continue-on-error：拿不到 runner 是 GitHub 容量问题，不该把 main 的 run 整体标红；
+# 它自己那一格与注解照常反映真实结果。
 jobs:
   test:
     name: Test (${{ matrix.os }})
@@ -63,9 +65,10 @@ jobs:
         run: npm run plugin:bundle
 
   test-macos:
-    name: Test (macos-latest, non-blocking)
+    name: Test (macos-latest, informational)
     runs-on: macos-latest
     timeout-minutes: 10
+    continue-on-error: true
     steps:
       - name: Checkout
         uses: actions/checkout@v5
